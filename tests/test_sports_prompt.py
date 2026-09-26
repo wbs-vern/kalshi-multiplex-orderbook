@@ -33,6 +33,7 @@ class TestNcaafPrompt(unittest.TestCase):
         state = self._state()
         armed = handle_prompt_line(state, "f td")
         self.assertTrue(any(line.startswith("READY ") for line in armed))
+        self.assertTrue(any("c cancels" in line for line in armed))
         self.assertTrue(any("YES" in line and "FLA" in line for line in armed))
         self.assertTrue(any(line.startswith("  NO") and "MISS" in line for line in armed))
         self.assertEqual(state.session.state().home_score, 0)
@@ -193,6 +194,17 @@ class TestNcaafPrompt(unittest.TestCase):
             self.assertEqual(loaded.session.pending_extra_team, "FLA")
             self.assertEqual(loaded.session.sent_markets, sent_before)
             self.assertEqual(loaded.session.state().home_score, state.session.state().home_score)
+
+    def test_c_cancels_armed_bundle(self) -> None:
+        state = self._state()
+        handle_prompt_line(state, "f td")
+        self.assertIsNotNone(state.draft)
+        out = handle_prompt_line(state, "c")
+        self.assertTrue(any("cancelled" in line and "f td" in line for line in out))
+        self.assertTrue(any("not sent" in line for line in out))
+        self.assertIsNone(state.draft)
+        self.assertEqual(state.session.state().home_score, 0)
+        self.assertFalse(state.session.sent_markets)
 
     def test_quit(self) -> None:
         state = self._state()

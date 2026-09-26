@@ -3942,7 +3942,7 @@ NCAAF prompt  (no market list, no /)
   o             orders
   rb            undo last play, then y/n to sell those legs
   empty Enter   send the armed bundle
-  x             cancel armed bundle
+  c             cancel armed bundle and last command (not sent)
   save NAME     snapshot score/plays/sent markets (no orders)
   q             quit
 """.strip()
@@ -4000,7 +4000,7 @@ def format_draft_lines(state: BrowserState) -> list[str]:
         lines.append(f"  {leg['side']:<3} {label}  {leg['ticker']}")
     if not legs:
         lines.append("  (nothing to send)")
-    lines.append("empty Enter sends")
+    lines.append("empty Enter sends · c cancels")
     return lines
 
 
@@ -4163,11 +4163,14 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             lines.append("y sell · n keep")
             state.rollback_offer = play
         return lines
-    if low in {"x", "cancel"}:
+    if low in {"c", "x", "cancel"}:
         if state.draft is None:
-            return ["nothing armed"]
+            return ["nothing to cancel"]
+        cmd = (state.last_play_raw or state.filter_text or "").strip()
         cancel_prompt_draft(state)
-        return ["cancelled"]
+        if cmd:
+            return [f"cancelled {cmd} · not sent"]
+        return ["cancelled · not sent"]
     if low == "save" or low.startswith("save "):
         if state.session is None:
             return ["nothing to save"]
@@ -4198,6 +4201,7 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
     if state.draft is not None:
         cancel_prompt_draft(state)
     state.filter_text = raw
+    state.last_play_raw = raw
     state.input_mode = "filter"
     handle_filter_enter(state)
     if state.draft is not None:
