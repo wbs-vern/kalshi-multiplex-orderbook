@@ -66,6 +66,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from sports_engine.banner import load_banner
+from sports_engine.game_save import (
+    export_session,
+    import_session,
+    list_saves,
+    load_save,
+    write_save,
+)
 from sports_engine.browse import (
     arm_extra_draft,
     arm_fg_draft,
@@ -3936,6 +3943,7 @@ NCAAF prompt  (no market list, no /)
   rb            undo last play, then y/n to sell those legs
   empty Enter   send the armed bundle
   x             cancel armed bundle
+  save NAME     snapshot score/plays/sent markets (no orders)
   q             quit
 """.strip()
 
@@ -4160,6 +4168,22 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             return ["nothing armed"]
         cancel_prompt_draft(state)
         return ["cancelled"]
+    if low == "save" or low.startswith("save "):
+        if state.session is None:
+            return ["nothing to save"]
+        name = raw.split(None, 1)[1] if low.startswith("save ") else ""
+        try:
+            root = getattr(state.args, "save_root", None)
+            path = write_save(
+                export_session(state.session, last_play_raw=state.last_play_raw),
+                env=str(getattr(state.args, "kalshi_env", "prod") or "prod"),
+                game_code=state.game_code,
+                name=name or None,
+                root=Path(root) if root else None,
+            )
+        except Exception as extra:  # noqa: BLE001
+            return [f"save failed: {extra}"]
+        return [f"saved {path.stem} → {path}"]
     if not raw:
         if state.draft is None:
             return []
@@ -4243,6 +4267,24 @@ def run_college_prompt(
         print(banner)
     print(f"{seed_series}-{game_code}  {len(rows)} markets  {live}")
     print("type a command (h help) · empty Enter sends")
+    load_name = getattr(args, "load_save", None)
+    if load_name:
+        try:
+            saved = load_save(
+                env=str(getattr(args, "kalshi_env", "prod") or "prod"),
+                game_code=game_code,
+                name=str(load_name),
+            )
+            import_session(state.session, saved)
+            state.last_play_raw = str(saved.get("last_play_raw") or "")
+        except Exception as extra:  # noqa: BLE001
+            eprint(f"error: --load-save failed: {extra}")
+            return 2
+        eprint(
+            f"loaded save {saved.get('_name')} (no orders submitted) · "
+            f"{format_game_stats(state)}"
+        )
+        print(f"loaded {saved.get('_name')} · {format_game_stats(state)}")
     try:
         while True:
             print(format_game_stats(state))
@@ -4848,6 +4890,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Read --script text from a file.",
     )
     p.add_argument(
+        "--load-save",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Load a named game-state save (score, plays, sent markets). "
+            "Does not resubmit orders. NAME=last loads the most recent save."
+        ),
+    )
+    p.add_argument(
+        "--list-saves",
+        action="store_true",
+        help="List named game-state saves for this game and exit.",
+    )
+    p.add_argument(
         "--no-ws",
         action="store_true",
         help="With --browse, do not start the background WebSocket tracker.",
@@ -4967,6 +5023,21 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         eprint(f"error: {exc}")
         return 2
+
+    if bool(getattr(args, "list_saves", False)):
+        listed = list_saves(env=str(args.kalshi_env), game_code=game_code)
+        if not listed:
+            print(f"no saves for {args.kalshi_env} {game_code}")
+            return 0
+        for row in listed:
+            mark = "*" if row.get("last") else " "
+            print(
+                f"{mark} {row['name']:<24} {row.get('n_plays', 0):>3} plays  "
+                f"{row.get('saved_at', '')}  {row['path']}"
+            )
+        return 0
+    if getattr(args, "load_save", None):
+        args.browse = True
 
     if bool(getattr(args, "engine_demo", False)):
         from sports_engine.demo import run_engine_demo

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from kalshi_sports_trader import (
     SESSION_BETS,
@@ -12,6 +14,7 @@ from kalshi_sports_trader import (
     handle_prompt_line,
     make_headless_state,
 )
+from sports_engine.game_save import import_session, load_save
 from tests.test_sports_ncaaf import args, fixture
 
 
@@ -159,6 +162,37 @@ class TestNcaafPrompt(unittest.TestCase):
         handle_prompt_line(state, "rb")
         self.assertEqual(state.session.state().home_score, 6)
         self.assertEqual(state.session.pending_extra_team, "FLA")
+
+    def test_save_and_load_restores_state_not_orders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._state()
+            state.args.save_root = tmp
+            handle_prompt_line(state, "f td")
+            handle_prompt_line(state, "")
+            self.assertEqual(state.session.state().home_score, 6)
+            self.assertEqual(state.session.pending_extra_team, "FLA")
+            sent_before = set(state.session.sent_markets)
+            self.assertTrue(sent_before)
+            out = handle_prompt_line(state, "save q1")
+            self.assertTrue(any(line.startswith("saved q1") for line in out))
+            loaded = make_headless_state(
+                seed_series="KXNCAAFGAME",
+                game_code="26SEP26MISSFLA",
+                rows=fixture(),
+                args=args(),
+            )
+            loaded.script_mode = False
+            data = load_save(
+                env="prod",
+                game_code="26SEP26MISSFLA",
+                name="q1",
+                root=Path(tmp),
+            )
+            import_session(loaded.session, data)
+            self.assertEqual(loaded.session.state().home_score, 6)
+            self.assertEqual(loaded.session.pending_extra_team, "FLA")
+            self.assertEqual(loaded.session.sent_markets, sent_before)
+            self.assertEqual(loaded.session.state().home_score, state.session.state().home_score)
 
     def test_quit(self) -> None:
         state = self._state()
