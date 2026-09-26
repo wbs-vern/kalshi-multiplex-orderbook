@@ -66,6 +66,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from sports_engine.banner import load_banner
+from sports_engine.run_log import list_runs, load_run, start_run
 from sports_engine.browse import (
     arm_extra_draft,
     arm_fg_draft,
@@ -3937,6 +3938,8 @@ NCAAF prompt  (no market list, no /)
   empty Enter   send the armed bundle
   x             cancel armed bundle
   q             quit
+  --run-name    name this session's saved command log
+  --replay      replay last (or --replay NAME)
 """.strip()
 
 
@@ -4183,6 +4186,23 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
     return ["ok"]
 
 
+_QUIT_WORDS = {"q", "quit", "exit"}
+
+
+def replay_prompt_lines(state: BrowserState, lines: list[str]) -> list[str]:
+    """Replay saved prompt lines. Skips quit so a recorded exit doesn't abort."""
+    out: list[str] = []
+    for line in lines:
+        if str(line).strip().lower() in _QUIT_WORDS:
+            continue
+        out.append("> " + str(line))
+        for row in handle_prompt_line(state, line):
+            out.append(row)
+            if row == "quit":
+                return out
+    return out
+
+
 def run_college_prompt(
     *,
     seed_series: str,
@@ -4195,7 +4215,8 @@ def run_college_prompt(
     no_ws: bool,
 ) -> int:
     """Scrolling > prompt. No curses, no market list."""
-    if not sys.stdin.isatty():
+    replay_name = getattr(args, "replay", None)
+    if not sys.stdin.isatty() and not replay_name:
         eprint("error: --browse prompt needs stdin TTY")
         return 2
     tracker = BackgroundBookTracker(
@@ -4238,12 +4259,56 @@ def run_college_prompt(
     )
     live = "LIVE" if getattr(args, "live", False) else "dry-run"
     args._echo_orders = True
+    try:
+        run_log = start_run(
+            env=str(getattr(args, "kalshi_env", "prod") or "prod"),
+            game_code=game_code,
+            name=getattr(args, "run_name", None),
+            meta={
+                "seed_series": seed_series,
+                "live": bool(getattr(args, "live", False)),
+                "brute_force": bool(getattr(args, "brute_force", False)),
+                "count": effective_count_yes(args),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        eprint(f"prompt run log disabled: {exc}")
+        run_log = None
+    else:
+        eprint(f"prompt run {run_log.name} → {run_log.path}")
     banner = load_banner(getattr(args, "banner", None))
     if banner:
         print(banner)
     print(f"{seed_series}-{game_code}  {len(rows)} markets  {live}")
     print("type a command (h help) · empty Enter sends")
     try:
+        if replay_name:
+            try:
+                loaded = load_run(
+                    env=str(getattr(args, "kalshi_env", "prod") or "prod"),
+                    game_code=game_code,
+                    name=str(replay_name),
+                )
+            except Exception as exc:  # noqa: BLE001
+                eprint(f"error: --replay failed: {exc}")
+                return 2
+            eprint(f"replaying {loaded.name} ({len(loaded.lines)} lines)")
+            if getattr(args, "live", False):
+                eprint("LIVE replay: empty Enter will submit again")
+            for line in loaded.lines:
+                if str(line).strip().lower() in _QUIT_WORDS:
+                    continue
+                if run_log is not None:
+                    run_log.append(line)
+                print("> " + str(line))
+                print(format_game_stats(state))
+                for row in handle_prompt_line(state, line):
+                    if row == "quit":
+                        return 0
+                    print(row)
+            eprint(f"replay done · this session is {run_log.name if run_log else 'unsaved'}")
+            if not sys.stdin.isatty():
+                return 0
         while True:
             print(format_game_stats(state))
             try:
@@ -4254,6 +4319,11 @@ def run_college_prompt(
             except KeyboardInterrupt:
                 print()
                 break
+            if run_log is not None:
+                try:
+                    run_log.append(line)
+                except Exception:
+                    pass
             for row in handle_prompt_line(state, line):
                 if row == "quit":
                     return 0
@@ -4848,6 +4918,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Read --script text from a file.",
     )
     p.add_argument(
+        "--run-name",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Name this prompt session. Commands are saved under "
+            "~/.local/share/kalshi-multiplex-orderbook/prompt-runs/. "
+            "Default: local timestamp."
+        ),
+    )
+    p.add_argument(
+        "--replay",
+        nargs="?",
+        const="last",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Replay a saved prompt run for this game, then stay in the prompt. "
+            "Omit NAME to replay last."
+        ),
+    )
+    p.add_argument(
+        "--list-runs",
+        action="store_true",
+        help="List saved prompt runs for this game and exit.",
+    )
+    p.add_argument(
         "--no-ws",
         action="store_true",
         help="With --browse, do not start the background WebSocket tracker.",
@@ -4967,6 +5063,21 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         eprint(f"error: {exc}")
         return 2
+
+    if bool(getattr(args, "list_runs", False)):
+        listed = list_runs(env=str(args.kalshi_env), game_code=game_code)
+        if not listed:
+            print(f"no prompt runs for {args.kalshi_env} {game_code}")
+            return 0
+        for row in listed:
+            mark = "*" if row.get("last") else " "
+            print(
+                f"{mark} {row['name']:<24} {row.get('n_lines', 0):>3} lines  "
+                f"{row.get('saved_at', '')}  {row['path']}"
+            )
+        return 0
+    if getattr(args, "replay", None):
+        args.browse = True
 
     if bool(getattr(args, "engine_demo", False)):
         from sports_engine.demo import run_engine_demo
