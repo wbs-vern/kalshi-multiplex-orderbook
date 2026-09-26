@@ -850,6 +850,76 @@ def clamp_price_cents(cents: int) -> int:
     return max(1, min(99, int(cents)))
 
 
+def _echo_order(args: argparse.Namespace, line: str) -> None:
+    """Immediate stdout, like broadcast ORDER SUBMITTING / ORDER STATUS."""
+    if bool(getattr(args, "_echo_orders", False)):
+        print(line, flush=True)
+
+
+def _first_int_field(obj: Any, keys: tuple[str, ...]) -> int | None:
+    if not isinstance(obj, dict):
+        return None
+    for key in keys:
+        if key not in obj or obj[key] is None:
+            continue
+        try:
+            return int(float(obj[key]))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _walk_maps(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        yield obj
+        for value in obj.values():
+            yield from _walk_maps(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from _walk_maps(value)
+
+
+_FILL_KEYS = (
+    "fill_count",
+    "filled_count",
+    "filled_size",
+    "filled_quantity",
+    "matched_count",
+    "executed_count",
+    "executed_quantity",
+)
+_REMAIN_KEYS = ("remaining_count", "remaining_quantity", "remaining_size")
+_INITIAL_KEYS = ("initial_count", "original_count", "count", "quantity")
+
+
+def extract_filled_count_from_submit_info(
+    submit_info: dict[str, Any], requested_count: int
+) -> tuple[int | None, str]:
+    """filled_count from a V2/legacy submit body, or None if Kalshi omitted it."""
+    response = submit_info.get("response") if isinstance(submit_info, dict) else None
+    wanted = int(requested_count)
+    for mapping in _walk_maps(response):
+        direct = _first_int_field(mapping, _FILL_KEYS)
+        if direct is not None:
+            return max(0, min(wanted, direct)), "response_fill_count"
+        remaining = _first_int_field(mapping, _REMAIN_KEYS)
+        if remaining is None:
+            continue
+        initial = _first_int_field(mapping, _INITIAL_KEYS)
+        if initial is None:
+            initial = wanted
+        filled = int(initial) - int(remaining)
+        return max(0, min(wanted, filled)), "response_remaining_count"
+    return None, "fill_count_unavailable"
+
+
+def _fill_text(submit_info: dict[str, Any], requested_count: int) -> str:
+    filled, _src = extract_filled_count_from_submit_info(submit_info, requested_count)
+    if filled is None:
+        return f" filled=?/{requested_count}"
+    return f" filled={filled}/{requested_count}"
+
+
 def fixed_contract_count(count: int | float | str) -> str:
     return f"{float(count):.2f}"
 
@@ -1144,6 +1214,7 @@ def buy_yes_for_market(
         live=bool(args.live),
         ok=None if args.live else True,
     )
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
 
     if not args.live:
         SESSION_BETS.record_buy(
@@ -1155,7 +1226,9 @@ def buy_yes_for_market(
             dry_run=True,
             note=summary,
         )
-        return True, summary + " (not submitted; memory-log)"
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
 
     try:
         info = signed_json_request(
@@ -1176,19 +1249,21 @@ def buy_yes_for_market(
             live=True,
             ok=False,
         )
+        _echo_order(args, f"ORDER STATUS: {fail}")
         return False, fail
 
     http_status = info.get("http_status")
     resp = info.get("response")
     resp_s = json.dumps(resp, default=str)[:800]
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
     if ok:
         msg = (
-            f"LIVE OK BUY YES {row.ticker} count={count} "
-            f"limit={fmt_cents(limit_cents)} http={http_status}"
+            f"LIVE SENT HTTP={http_status} BUY YES {row.ticker} count={count} "
+            f"limit={fmt_cents(limit_cents)}{fill}"
         )
     else:
-        msg = f"LIVE REJECT BUY YES {row.ticker} http={http_status}"
+        msg = f"LIVE REJECT BUY YES {row.ticker} http={http_status}{fill}"
     ORDER_LOG.record(
         msg,
         kind="order_response",
@@ -1209,6 +1284,7 @@ def buy_yes_for_market(
             dry_run=False,
             note=msg,
         )
+    _echo_order(args, f"ORDER STATUS: {msg}")
     return ok, msg
 
 
@@ -1266,6 +1342,7 @@ def buy_no_for_market(
         live=bool(args.live),
         ok=None if args.live else True,
     )
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
     if not args.live:
         SESSION_BETS.record_buy(
             ticker=row.ticker,
@@ -1277,7 +1354,9 @@ def buy_no_for_market(
             note=summary,
             side="no",
         )
-        return True, summary + " (not submitted; memory-log)"
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
     try:
         info = signed_json_request(
             args,
@@ -1289,13 +1368,16 @@ def buy_no_for_market(
     except Exception as exc:  # noqa: BLE001
         fail = f"ORDER FAIL {row.ticker}: {exc}"
         ORDER_LOG.record(fail, kind="order_error", detail=str(exc), ticker=row.ticker, mode=mode, live=True, ok=False)
+        _echo_order(args, f"ORDER STATUS: {fail}")
         return False, fail
     http_status = info.get("http_status")
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
     msg = (
-        f"LIVE OK BUY NO {row.ticker} count={count} limit={fmt_cents(limit_cents)} http={http_status}"
+        f"LIVE SENT HTTP={http_status} BUY NO {row.ticker} count={count} "
+        f"limit={fmt_cents(limit_cents)}{fill}"
         if ok
-        else f"LIVE REJECT BUY NO {row.ticker} http={http_status}"
+        else f"LIVE REJECT BUY NO {row.ticker} http={http_status}{fill}"
     )
     ORDER_LOG.record(msg, kind="order_response", ticker=row.ticker, mode=mode, live=True, ok=ok)
     if ok:
@@ -1309,6 +1391,7 @@ def buy_no_for_market(
             note=msg,
             side="no",
         )
+    _echo_order(args, f"ORDER STATUS: {msg}")
     return ok, msg
 
 
@@ -1600,10 +1683,13 @@ def sell_yes_for_position(
         live=bool(args.live),
         ok=None if args.live else True,
     )
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
 
     if not args.live:
         SESSION_BETS.mark_sold(ticker, count)
-        return True, summary + " (not submitted; memory-log)"
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
 
     try:
         info = signed_json_request(
@@ -1613,31 +1699,33 @@ def sell_yes_for_position(
             body=v2,
             timeout=float(getattr(args, "order_submit_timeout", 10.0)),
         )
-    except Exception as exc:  # noqa: BLE001
-        fail = f"SELL FAIL {ticker}: {exc}"
+    except Exception as extra:  # noqa: BLE001
+        fail = f"SELL FAIL {ticker}: {extra}"
         ORDER_LOG.record(
             fail,
             kind="sell_error",
-            detail=str(exc),
+            detail=str(extra),
             ticker=ticker,
             mode=mode,
             live=True,
             ok=False,
         )
+        _echo_order(args, f"ORDER STATUS: {fail}")
         return False, fail
 
     http_status = info.get("http_status")
     resp = info.get("response")
     resp_s = json.dumps(resp, default=str)[:800]
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
     if ok:
         msg = (
-            f"LIVE OK SELL YES (EXIT x{count}) {ticker} "
-            f"limit={fmt_cents(limit_cents)} http={http_status}"
+            f"LIVE SENT HTTP={http_status} SELL YES (EXIT x{count}) {ticker} "
+            f"limit={fmt_cents(limit_cents)}{fill}"
         )
         SESSION_BETS.mark_sold(ticker, count)
     else:
-        msg = f"LIVE REJECT SELL YES {ticker} http={http_status}"
+        msg = f"LIVE REJECT SELL YES {ticker} http={http_status}{fill}"
     ORDER_LOG.record(
         msg,
         kind="sell_response",
@@ -1648,6 +1736,7 @@ def sell_yes_for_position(
         ok=ok,
         http_status=http_status if isinstance(http_status, int) else None,
     )
+    _echo_order(args, f"ORDER STATUS: {msg}")
     return ok, msg
 
 
@@ -1683,9 +1772,12 @@ def sell_no_for_position(
         return False, f"SELL ERROR payload: {extra}"
     mode = "LIVE" if args.live else "DRY-RUN"
     summary = f"{mode} SELL NO {ticker} count={count} bid={fmt_cents(bid)} limit={fmt_cents(limit_cents)}"
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
     if not args.live:
         SESSION_BETS.mark_sold(ticker, count, side="no")
-        return True, summary + " (not submitted; memory-log)"
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
     try:
         info = signed_json_request(
             args,
@@ -1695,13 +1787,20 @@ def sell_no_for_position(
             timeout=float(getattr(args, "order_submit_timeout", 10.0)),
         )
     except Exception as extra:  # noqa: BLE001
-        return False, f"SELL FAIL {ticker}: {extra}"
+        fail = f"SELL FAIL {ticker}: {extra}"
+        _echo_order(args, f"ORDER STATUS: {fail}")
+        return False, fail
     http_status = info.get("http_status")
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
     if ok:
         SESSION_BETS.mark_sold(ticker, count, side="no")
-        return True, f"LIVE OK SELL NO {ticker} count={count} http={http_status}"
-    return False, f"LIVE REJECT SELL NO {ticker} http={http_status}"
+        msg = f"LIVE SENT HTTP={http_status} SELL NO {ticker} count={count}{fill}"
+        _echo_order(args, f"ORDER STATUS: {msg}")
+        return True, msg
+    msg = f"LIVE REJECT SELL NO {ticker} http={http_status}{fill}"
+    _echo_order(args, f"ORDER STATUS: {msg}")
+    return False, msg
 
 
 def _import_kx_auth():
@@ -2555,6 +2654,7 @@ class BrowserState:
     script_mode: bool = False
     script_log: list[dict[str, Any]] = field(default_factory=list)
     rollback_offer: Any = None
+    order_echo: list[str] = field(default_factory=list)
 
     def market_available(self, row: MarketRow) -> bool:
         if self.session is None:
@@ -2772,6 +2872,7 @@ def confirm_td_draft(state: BrowserState) -> None:
     ]
     sent = 0
     missed: list[str] = []
+    state.order_echo = []
     if not state.script_mode:
         brute = bool(getattr(state.args, "brute_force", False))
         tickers = [b.market_id for b in armed]
@@ -2791,6 +2892,7 @@ def confirm_td_draft(state: BrowserState) -> None:
                 if side == "no":
                     ask = quote.no_ask if quote is not None else None
                 if ask is None and not live and not brute:
+                    note = f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)"
                     SESSION_BETS.record_buy(
                         ticker=row.ticker,
                         title=row.title or row.yes_sub_title or "",
@@ -2798,15 +2900,17 @@ def confirm_td_draft(state: BrowserState) -> None:
                         limit_cents=None,
                         live=False,
                         dry_run=True,
-                        note=f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)",
+                        note=note,
                         side=side,
                     )
+                    state.order_echo.append(f"ORDER STATUS: {note}")
                     sent += 1
                     continue
                 if side == "no":
                     ok, status = buy_no_for_market(args=state.args, row=row, quote=quote)
                 else:
                     ok, status = buy_yes_for_market(args=state.args, row=row, quote=quote)
+                state.order_echo.append(f"ORDER STATUS: {status}")
                 if ok:
                     sent += 1
                 else:
@@ -3768,7 +3872,8 @@ def sell_rollback_legs(state: BrowserState, play: Any) -> list[str]:
             ok, msg = sell_yes_for_position(
                 args=state.args, ticker=ticker, title=title, count=qty, quote=quote
             )
-        lines.append(f"  {msg}")
+        if not bool(getattr(state.args, "_echo_orders", False)):
+            lines.append(f"  {msg}")
         if ok:
             sold += 1
     lines.append(f"sold {sold}/{len(legs)}")
@@ -3834,7 +3939,13 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
         if state.draft is None:
             return []
         confirm_td_draft(state)
-        return [state.message or "sent"]
+        lines = (
+            []
+            if bool(getattr(state.args, "_echo_orders", False))
+            else list(state.order_echo)
+        )
+        lines.append(state.message or "sent")
+        return lines
     if state.draft is not None:
         cancel_prompt_draft(state)
     state.filter_text = raw
@@ -3901,6 +4012,7 @@ def run_college_prompt(
         category="all",
     )
     live = "LIVE" if getattr(args, "live", False) else "dry-run"
+    args._echo_orders = True
     banner = load_banner(getattr(args, "banner", None))
     if banner:
         print(banner)

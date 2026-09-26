@@ -51,7 +51,9 @@ class TestNcaafPrompt(unittest.TestCase):
         before = len(SESSION_BETS.bets)
         handle_prompt_line(state, "f td")
         sent = handle_prompt_line(state, "")
-        self.assertTrue(any("brute-force" in line.lower() or "sent" in line.lower() for line in sent))
+        self.assertTrue(any(line.startswith("ORDER STATUS:") for line in sent))
+        self.assertTrue(any("brute-force" in line.lower() for line in sent))
+        self.assertTrue(any("sent" in line.lower() for line in sent))
         new = SESSION_BETS.bets[before:]
         self.assertGreater(len(new), 0)
         self.assertTrue(all(b.limit_cents == 97 for b in new))
