@@ -1274,11 +1274,12 @@ def buy_yes_for_market(
         ok=ok,
         http_status=http_status if isinstance(http_status, int) else None,
     )
-    if ok:
+    filled, _src = extract_filled_count_from_submit_info(info, count)
+    if ok and filled and filled > 0:
         SESSION_BETS.record_buy(
             ticker=row.ticker,
             title=row.title or row.yes_sub_title or "",
-            count=count,
+            count=int(filled),
             limit_cents=limit_cents,
             live=True,
             dry_run=False,
@@ -1380,11 +1381,12 @@ def buy_no_for_market(
         else f"LIVE REJECT BUY NO {row.ticker} http={http_status}{fill}"
     )
     ORDER_LOG.record(msg, kind="order_response", ticker=row.ticker, mode=mode, live=True, ok=ok)
-    if ok:
+    filled, _src = extract_filled_count_from_submit_info(info, count)
+    if ok and filled and filled > 0:
         SESSION_BETS.record_buy(
             ticker=row.ticker,
             title=row.title or row.yes_sub_title or "",
-            count=count,
+            count=int(filled),
             limit_cents=limit_cents,
             live=True,
             dry_run=False,
@@ -1421,7 +1423,9 @@ class SessionBetBook:
     def __init__(self) -> None:
         self.bets: list[SessionBet] = []
         self.exchange_positions: dict[str, int] = {}  # ticker -> net YES contracts
+        self.exchange_orders: list[dict[str, Any]] = []
         self.positions_error: str = ""
+        self.orders_error: str = ""
         self.positions_ts: float = 0.0
 
     def record_buy(
@@ -1490,6 +1494,10 @@ class SessionBetBook:
         self.positions_ts = time.time()
         self.positions_error = ""
 
+    def set_exchange_orders(self, orders: list[dict[str, Any]]) -> None:
+        self.exchange_orders = list(orders)
+        self.orders_error = ""
+
 
 SESSION_BETS = SessionBetBook()
 
@@ -1541,6 +1549,90 @@ def fetch_yes_positions(
             continue
         out[ticker] = pos
     return out
+
+
+def parse_resting_order(raw: dict[str, Any]) -> dict[str, Any] | None:
+    ticker = str(raw.get("ticker") or "").upper()
+    if not ticker:
+        return None
+    remaining = _parse_position_contracts(raw.get("remaining_count_fp"))
+    if remaining is None:
+        remaining = _first_int_field(raw, _REMAIN_KEYS)
+    filled = _parse_position_contracts(raw.get("fill_count_fp"))
+    if filled is None:
+        filled = _first_int_field(raw, _FILL_KEYS)
+    initial = _parse_position_contracts(raw.get("initial_count_fp"))
+    if initial is None:
+        initial = _first_int_field(raw, _INITIAL_KEYS)
+    side_raw = str(raw.get("side") or raw.get("outcome_side") or "yes").lower()
+    if side_raw in {"no", "ask"}:
+        side = "NO"
+    else:
+        side = "YES"
+    return {
+        "ticker": ticker,
+        "side": side,
+        "qty": int(remaining or 0),
+        "filled": int(filled or 0),
+        "initial": int(initial or remaining or 0),
+        "status": str(raw.get("status") or "resting"),
+        "order_id": str(raw.get("order_id") or ""),
+        "source": "resting",
+        "sellable": False,
+        "title": "",
+    }
+
+
+def fetch_resting_orders(
+    args: argparse.Namespace,
+    *,
+    game_code: str,
+    timeout: float | None = None,
+) -> list[dict[str, Any]]:
+    resolve_auth_settings(args, required=True)
+    game = str(game_code or "").upper()
+    out: list[dict[str, Any]] = []
+    cursor = ""
+    wait = float(timeout if timeout is not None else getattr(args, "order_submit_timeout", 10.0))
+    for _ in range(10):
+        params: dict[str, Any] = {"status": "resting", "limit": "200"}
+        if cursor:
+            params["cursor"] = cursor
+        info = signed_json_request(
+            args,
+            method="GET",
+            path="/trade-api/v2/portfolio/orders",
+            params=params,
+            timeout=wait,
+        )
+        response = info.get("response") if isinstance(info, dict) else None
+        rows = response.get("orders") if isinstance(response, dict) else None
+        if not isinstance(rows, list):
+            raise RuntimeError(f"Unexpected /portfolio/orders response: {response!r}")
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            parsed = parse_resting_order(raw)
+            if parsed is None or int(parsed.get("qty") or 0) <= 0:
+                continue
+            if game and game not in parsed["ticker"]:
+                continue
+            out.append(parsed)
+        cursor = str((response or {}).get("cursor") or "")
+        if not cursor:
+            break
+    return out
+
+
+def refresh_live_portfolio(state: "BrowserState") -> str:
+    pos_msg = refresh_exchange_positions(state)
+    try:
+        orders = fetch_resting_orders(state.args, game_code=state.game_code)
+        SESSION_BETS.set_exchange_orders(orders)
+        return f"{pos_msg} · resting {len(orders)}"
+    except Exception as exc:  # noqa: BLE001
+        SESSION_BETS.orders_error = str(exc)
+        return f"{pos_msg} · orders refresh failed: {exc}"
 
 
 def refresh_exchange_positions(state: "BrowserState") -> str:
@@ -1597,6 +1689,10 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
             }
         )
         seen.add(ticker)
+
+    live = bool(getattr(state.args, "live", False))
+    if live:
+        return items
 
     # Session dry-run / pending exposure not yet on exchange.
     for ticker, title, rem, any_live in SESSION_BETS.open_session_rows():
@@ -3526,8 +3622,11 @@ def open_orders_page(state: BrowserState) -> None:
     state.sell_confirm = False
     state.sell_confirm_ticker = ""
     state.sell_confirm_qty = 0
-    # Best-effort refresh so exchange positions show up without an extra key.
-    state.message = refresh_exchange_positions(state)
+    # Best-effort refresh so exchange positions/open orders show up without an extra key.
+    if bool(getattr(state.args, "live", False)):
+        state.message = refresh_live_portfolio(state)
+    else:
+        state.message = refresh_exchange_positions(state)
 
 
 def handle_sell_all(state: BrowserState) -> None:
@@ -3809,7 +3908,39 @@ def format_draft_lines(state: BrowserState) -> list[str]:
 
 
 def format_order_lines(state: BrowserState) -> list[str]:
+    live = bool(getattr(state.args, "live", False))
+    notes: list[str] = []
+    if live and not state.script_mode:
+        notes.append(refresh_live_portfolio(state))
+    title_by = {r.ticker.upper(): (r.title or r.yes_sub_title or "") for r in state.rows}
+    resting = list(getattr(SESSION_BETS, "exchange_orders", []) or [])
     items = orders_page_items(state)
+    if live:
+        lines = list(notes)
+        if SESSION_BETS.orders_error:
+            lines.append(f"orders error: {SESSION_BETS.orders_error}")
+        if resting:
+            lines.append(f"OPEN ORDERS {len(resting)}")
+            for it in resting:
+                ticker = str(it.get("ticker") or "")
+                title = title_by.get(ticker.upper(), "") or str(it.get("title") or "")
+                initial = int(it.get("initial") or it.get("qty") or 0)
+                filled = int(it.get("filled") or 0)
+                lines.append(
+                    f"  {it.get('side', 'YES'):<3} rest {int(it.get('qty') or 0):>4}/{initial}  "
+                    f"filled={filled}  {ticker}  {title}"
+                )
+        positions = [it for it in items if it.get("source") == "exchange"]
+        if positions:
+            lines.append(f"POSITIONS {len(positions)}")
+            for it in positions:
+                lines.append(
+                    f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  "
+                    f"{it.get('ticker', '')}  {it.get('title', '')}"
+                )
+        if not resting and not positions:
+            lines.append("no resting orders · no positions")
+        return lines
     if not items:
         return ["no orders"]
     lines = [f"ORDERS {len(items)}"]

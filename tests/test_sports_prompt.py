@@ -5,7 +5,13 @@ from __future__ import annotations
 
 import unittest
 
-from kalshi_sports_trader import SESSION_BETS, handle_prompt_line, make_headless_state
+from kalshi_sports_trader import (
+    SESSION_BETS,
+    SessionBet,
+    format_order_lines,
+    handle_prompt_line,
+    make_headless_state,
+)
 from tests.test_sports_ncaaf import args, fixture
 
 
@@ -59,6 +65,51 @@ class TestNcaafPrompt(unittest.TestCase):
         self.assertTrue(all(b.limit_cents == 97 for b in new))
         self.assertTrue(any(b.side == "no" for b in new))
         self.assertTrue(any(b.side == "yes" for b in new))
+
+    def test_live_o_uses_exchange_not_session_ghosts(self) -> None:
+        state = self._state()
+        state.args.live = True
+        state.script_mode = True
+        old_bets = list(SESSION_BETS.bets)
+        old_pos = dict(SESSION_BETS.exchange_positions)
+        old_ord = list(SESSION_BETS.exchange_orders)
+        try:
+            SESSION_BETS.bets[:] = [
+                SessionBet(
+                    ticker="KXNCAAFFIRSTTDTEAM-26SEP26MISSFLA-FLA",
+                    title="Florida scores first TD",
+                    count=1,
+                    limit_cents=97,
+                    ts=0.0,
+                    live=True,
+                    dry_run=False,
+                )
+            ]
+            SESSION_BETS.exchange_positions = {}
+            SESSION_BETS.exchange_orders = []
+            lines = format_order_lines(state)
+            blob = "\n".join(lines)
+            self.assertIn("no resting orders", blob)
+            self.assertNotIn("session-live", blob)
+            SESSION_BETS.exchange_orders = [
+                {
+                    "ticker": "KXNCAAF1QTOTAL-26SEP26MISSFLA-3",
+                    "side": "YES",
+                    "qty": 1,
+                    "filled": 0,
+                    "initial": 1,
+                    "status": "resting",
+                    "source": "resting",
+                    "title": "",
+                }
+            ]
+            lines = format_order_lines(state)
+            self.assertTrue(any(line.startswith("OPEN ORDERS 1") for line in lines))
+            self.assertTrue(any("KXNCAAF1QTOTAL-26SEP26MISSFLA-3" in line for line in lines))
+        finally:
+            SESSION_BETS.bets[:] = old_bets
+            SESSION_BETS.exchange_positions = old_pos
+            SESSION_BETS.exchange_orders = old_ord
 
     def test_f_saf(self) -> None:
         state = self._state()
