@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 RESET = "\033[0m"
 BOLD = "\033[1m"
+FILL_RE = re.compile(r"filled=(\d+|\?)/(\d+)")
 
 
 def _c(n: int) -> str:
@@ -36,6 +38,10 @@ PALETTES: dict[str, dict[str, str]] = {
         "hint": _c(244),
         "header": BOLD + _c(81),
         "prompt": BOLD + _c(87),
+        "fill_zero": BOLD + _c(203),
+        "fill_low": _c(157),
+        "fill_mid": _c(28),
+        "fill_full": BOLD + _c(46),
     },
     "neon": {
         "quarter": BOLD + _c(51),
@@ -56,6 +62,10 @@ PALETTES: dict[str, dict[str, str]] = {
         "hint": _c(240),
         "header": BOLD + _c(45),
         "prompt": BOLD + _c(51),
+        "fill_zero": BOLD + _c(196),
+        "fill_low": _c(120),
+        "fill_mid": _c(34),
+        "fill_full": BOLD + _c(46),
     },
     "dim": {
         "quarter": _s("1;36"),
@@ -76,6 +86,10 @@ PALETTES: dict[str, dict[str, str]] = {
         "hint": _s("90"),
         "header": _s("1;36"),
         "prompt": _s("1;36"),
+        "fill_zero": _s("1;31"),
+        "fill_low": _s("92"),
+        "fill_mid": _s("32"),
+        "fill_full": _s("1;32"),
     },
 }
 
@@ -99,6 +113,33 @@ def color_enabled(args: Any | None) -> bool:
     if mode in {"always", "on", "yes"}:
         return True
     return bool(getattr(args, "_color", False))
+
+
+def fill_role(filled: int, requested: int) -> str:
+    if requested <= 0 or filled <= 0:
+        return "fill_zero"
+    if filled >= requested:
+        return "fill_full"
+    if filled / requested < 0.5:
+        return "fill_low"
+    return "fill_mid"
+
+
+def color_order_echo(args: Any | None, line: str) -> str:
+    """Gray order log; color filled=N/M by fill ratio."""
+    text = str(line or "")
+    if not text.startswith("ORDER STATUS:"):
+        return paint(args, "muted", text)
+    match = FILL_RE.search(text)
+    if not match or match.group(1) == "?":
+        return paint(args, "muted", text)
+    role = fill_role(int(match.group(1)), int(match.group(2)))
+    start, end = match.span()
+    return (
+        paint(args, "muted", text[:start])
+        + paint(args, role, match.group(0))
+        + paint(args, "muted", text[end:])
+    )
 
 
 def paint(args: Any | None, role: str, text: Any) -> str:

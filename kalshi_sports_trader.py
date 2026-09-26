@@ -73,7 +73,7 @@ from sports_engine.game_save import (
     load_save,
     write_save,
 )
-from sports_engine.term_color import paint
+from sports_engine.term_color import color_order_echo, paint
 from sports_engine.browse import (
     arm_extra_draft,
     arm_fg_draft,
@@ -861,7 +861,7 @@ def clamp_price_cents(cents: int) -> int:
 def _echo_order(args: argparse.Namespace, line: str) -> None:
     """Immediate stdout, like broadcast ORDER SUBMITTING / ORDER STATUS."""
     if bool(getattr(args, "_echo_orders", False)):
-        print(paint(args, "muted", line), flush=True)
+        print(color_order_echo(args, line), flush=True)
 
 
 def _first_int_field(obj: Any, keys: tuple[str, ...]) -> int | None:
