@@ -73,6 +73,7 @@ from sports_engine.game_save import (
     load_save,
     write_save,
 )
+from sports_engine.term_color import paint
 from sports_engine.browse import (
     arm_extra_draft,
     arm_fg_draft,
@@ -860,7 +861,7 @@ def clamp_price_cents(cents: int) -> int:
 def _echo_order(args: argparse.Namespace, line: str) -> None:
     """Immediate stdout, like broadcast ORDER SUBMITTING / ORDER STATUS."""
     if bool(getattr(args, "_echo_orders", False)):
-        print(line, flush=True)
+        print(paint(args, "muted", line), flush=True)
 
 
 def _first_int_field(obj: Any, keys: tuple[str, ...]) -> int | None:
@@ -1594,8 +1595,49 @@ def format_position_money(
     if isinstance(paid, (int, float)) and now_dollars is not None:
         pnl = float(now_dollars) - float(paid)
         sign = "+" if pnl >= 0 else "-"
-        pnl_s = f"  P/L {sign}${abs(pnl):.2f}"
-    return f"{paid_s}  {now_s}{pnl_s}"
+        pnl_s = f"P/L {sign}${abs(pnl):.2f}"
+    extra = f"  {pnl_s}" if pnl_s else ""
+    return f"{paid_s}  {now_s}{extra}"
+
+
+def format_position_money_colored(
+    item: dict[str, Any], quote: "QuoteSnap | None", args: argparse.Namespace | None
+) -> str:
+    qty = int(item.get("qty") or 0)
+    side = str(item.get("side") or "YES").upper()
+    paid = item.get("paid_dollars")
+    avg = item.get("avg_cents")
+    if isinstance(avg, int):
+        paid_s = f"paid {avg}c"
+        if isinstance(paid, (int, float)):
+            paid_s += f" (${float(paid):.2f})"
+    elif isinstance(paid, (int, float)):
+        paid_s = f"paid ${float(paid):.2f}"
+    else:
+        paid_s = "paid ?"
+    bid = None
+    if quote is not None:
+        bid = quote.yes_bid if side == "YES" else quote.no_bid
+    now_dollars = None
+    if bid is not None and qty > 0:
+        now_dollars = qty * int(bid) / 100.0
+        now_s = f"now {int(bid)}c (${now_dollars:.2f})"
+    else:
+        now_s = "now ?"
+    pnl_s = ""
+    pnl_role = "muted"
+    if isinstance(paid, (int, float)) and now_dollars is not None:
+        pnl = float(now_dollars) - float(paid)
+        pnl_role = "profit" if pnl >= 0 else "loss"
+        sign = "+" if pnl >= 0 else "-"
+        pnl_s = f"P/L {sign}${abs(pnl):.2f}"
+    bits = [
+        paint(args, "paid", paid_s),
+        paint(args, "muted", now_s),
+    ]
+    if pnl_s:
+        bits.append(paint(args, pnl_role, pnl_s))
+    return "  ".join(bits)
 
 
 def fetch_market_positions(
@@ -3952,15 +3994,26 @@ def format_game_stats(state: BrowserState) -> str:
     if state.session is None:
         return state.game_code
     st = state.session.state()
-    extra = ""
+    args = state.args
     pending = state.session.pending_extra_team
-    if pending:
-        extra = f"  extra {pending}"
-    live = "LIVE" if getattr(state.args, "live", False) else "dry-run"
+    live_raw = "LIVE" if getattr(args, "live", False) else "dry-run"
     qbit = f"OT{st.quarter - 4}" if st.quarter >= 5 else f"Q{st.quarter}"
+    extra = ""
+    if pending:
+        extra = (
+            f"  {paint(args, 'muted', 'extra')} "
+            f"{paint(args, 'home' if str(pending).upper() == st.home.upper() else 'away', pending)}"
+        )
     return (
-        f"{qbit}  {st.away} {st.away_score}-{st.home_score} {st.home}"
-        f"  tds {st.game_tds}{extra}  {live}"
+        f"{paint(args, 'quarter', qbit)}  "
+        f"{paint(args, 'away', st.away)} "
+        f"{paint(args, 'score_away', st.away_score)}"
+        f"{paint(args, 'muted', '-')}"
+        f"{paint(args, 'score_home', st.home_score)} "
+        f"{paint(args, 'home', st.home)}"
+        f"  {paint(args, 'muted', 'tds')} {paint(args, 'tds', st.game_tds)}"
+        f"{extra}  "
+        f"{paint(args, 'live' if live_raw == 'LIVE' else 'dry', live_raw)}"
     )
 
 
@@ -3994,13 +4047,16 @@ def _draft_legs(state: BrowserState) -> list[dict[str, Any]]:
 
 def format_draft_lines(state: BrowserState) -> list[str]:
     legs = _draft_legs(state)
-    lines = [f"READY {len(legs)}"]
+    args = state.args
+    lines = [paint(args, "ready", f"READY {len(legs)}")]
     for leg in legs:
         label = leg["reason"] or leg["title"] or leg["ticker"]
-        lines.append(f"  {leg['side']:<3} {label}  {leg['ticker']}")
+        lines.append(
+            paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
+        )
     if not legs:
-        lines.append("  (nothing to send)")
-    lines.append("empty Enter sends · c cancels")
+        lines.append(paint(args, "muted", "  (nothing to send)"))
+    lines.append(paint(args, "hint", "empty Enter sends · c cancels"))
     return lines
 
 
@@ -4013,43 +4069,58 @@ def format_order_lines(state: BrowserState) -> list[str]:
     resting = list(getattr(SESSION_BETS, "exchange_orders", []) or [])
     items = orders_page_items(state)
     if live:
-        lines = list(notes)
+        lines = [paint(state.args, "muted", n) for n in notes]
         if SESSION_BETS.orders_error:
-            lines.append(f"orders error: {SESSION_BETS.orders_error}")
+            lines.append(paint(state.args, "loss", f"orders error: {SESSION_BETS.orders_error}"))
         if resting:
-            lines.append(f"OPEN ORDERS {len(resting)}")
+            lines.append(paint(state.args, "header", f"OPEN ORDERS {len(resting)}"))
             for it in resting:
                 ticker = str(it.get("ticker") or "")
                 title = title_by.get(ticker.upper(), "") or str(it.get("title") or "")
                 initial = int(it.get("initial") or it.get("qty") or 0)
                 filled = int(it.get("filled") or 0)
                 lines.append(
-                    f"  {it.get('side', 'YES'):<3} rest {int(it.get('qty') or 0):>4}/{initial}  "
-                    f"filled={filled}  {ticker}  {title}"
+                    paint(
+                        state.args,
+                        "muted",
+                        f"  {it.get('side', 'YES'):<3} rest {int(it.get('qty') or 0):>4}/{initial}  "
+                        f"filled={filled}  {ticker}  {title}",
+                    )
                 )
         positions = [it for it in items if it.get("source") == "exchange"]
         if positions:
             tickers = [str(it.get("ticker") or "") for it in positions if it.get("ticker")]
             if tickers and not state.script_mode:
                 state.tracker.ensure_quotes(tickers, force=True)
-            lines.append(f"POSITIONS {len(positions)}")
+            lines.append(paint(state.args, "header", f"POSITIONS {len(positions)}"))
             for it in positions:
                 quote = state.tracker.quote(str(it.get("ticker") or ""))
-                money = format_position_money(it, quote)
-                lines.append(
-                    f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  {money}  "
-                    f"{it.get('ticker', '')}  {it.get('title', '')}"
+                money = format_position_money_colored(it, quote, state.args)
+                lead = paint(
+                    state.args,
+                    "muted",
+                    f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}",
                 )
+                tail = paint(
+                    state.args,
+                    "muted",
+                    f"{it.get('ticker', '')}  {it.get('title', '')}",
+                )
+                lines.append(f"{lead}  {money}  {tail}")
         if not resting and not positions:
-            lines.append("no resting orders · no positions")
+            lines.append(paint(state.args, "muted", "no resting orders · no positions"))
         return lines
     if not items:
-        return ["no orders"]
-    lines = [f"ORDERS {len(items)}"]
+        return [paint(state.args, "muted", "no orders")]
+    lines = [paint(state.args, "header", f"ORDERS {len(items)}")]
     for it in items:
         lines.append(
-            f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  "
-            f"{it.get('ticker', '')}  {it.get('title', '')}  {it.get('source', '')}"
+            paint(
+                state.args,
+                "muted",
+                f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  "
+                f"{it.get('ticker', '')}  {it.get('title', '')}  {it.get('source', '')}",
+            )
         )
     return lines
 
@@ -4266,11 +4337,21 @@ def run_college_prompt(
     )
     live = "LIVE" if getattr(args, "live", False) else "dry-run"
     args._echo_orders = True
+    color_mode = str(getattr(args, "color", "auto") or "auto").lower()
+    if color_mode in {"never", "off", "no"} or str(getattr(args, "palette", "cool")).lower() in {"off", "mono", "none"}:
+        args._color = False
+    elif color_mode in {"always", "on", "yes"}:
+        args._color = True
+    else:
+        args._color = bool(sys.stdout.isatty())
     banner = load_banner(getattr(args, "banner", None))
     if banner:
         print(banner)
-    print(f"{seed_series}-{game_code}  {len(rows)} markets  {live}")
-    print("type a command (h help) · empty Enter sends")
+    print(
+        f"{paint(args, 'muted', f'{seed_series}-{game_code}  {len(rows)} markets')}  "
+        f"{paint(args, 'live' if live == 'LIVE' else 'dry', live)}"
+    )
+    print(paint(args, "hint", "type a command (h help) · empty Enter sends"))
     load_name = getattr(args, "load_save", None)
     if load_name:
         try:
@@ -4293,7 +4374,7 @@ def run_college_prompt(
         while True:
             print(format_game_stats(state))
             try:
-                line = input("> ")
+                line = input(paint(args, "prompt", "> "))
             except EOFError:
                 print()
                 break
@@ -4906,6 +4987,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--list-saves",
         action="store_true",
         help="List named game-state saves for this game and exit.",
+    )
+    p.add_argument(
+        "--palette",
+        choices=("cool", "neon", "dim", "off"),
+        default="cool",
+        help=(
+            "Prompt colors: cool (default, modern), neon, dim, or off. "
+            "Game ticker is bright; READY legs white; paid amber; P/L green/red; "
+            "order status gray."
+        ),
+    )
+    p.add_argument(
+        "--color",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="When to color the prompt (auto = TTY only).",
     )
     p.add_argument(
         "--no-ws",
