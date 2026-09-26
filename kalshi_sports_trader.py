@@ -1423,6 +1423,7 @@ class SessionBetBook:
     def __init__(self) -> None:
         self.bets: list[SessionBet] = []
         self.exchange_positions: dict[str, int] = {}  # ticker -> net YES contracts
+        self.exchange_position_details: dict[str, dict[str, Any]] = {}
         self.exchange_orders: list[dict[str, Any]] = []
         self.positions_error: str = ""
         self.orders_error: str = ""
@@ -1487,10 +1488,20 @@ class SessionBetBook:
                     cur[0] = bet.title
         return [(t, v[0], int(v[1]), bool(v[2])) for t, v in sorted(agg.items())]
 
-    def set_exchange_positions(self, positions: dict[str, int]) -> None:
+    def set_exchange_positions(
+        self,
+        positions: dict[str, int],
+        details: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         self.exchange_positions = {
             str(k).upper(): int(v) for k, v in positions.items() if int(v) != 0
         }
+        if details is None:
+            self.exchange_position_details = {}
+        else:
+            self.exchange_position_details = {
+                str(k).upper(): dict(v) for k, v in details.items() if k
+            }
         self.positions_ts = time.time()
         self.positions_error = ""
 
@@ -1511,13 +1522,82 @@ def _parse_position_contracts(value: Any) -> int | None:
         return None
 
 
-def fetch_yes_positions(
+def _parse_dollars(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(str(value).replace("$", "").replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_market_position(raw: dict[str, Any]) -> dict[str, Any] | None:
+    ticker = str(raw.get("ticker") or "").upper()
+    if not ticker:
+        return None
+    pos = _parse_position_contracts(raw.get("position_fp"))
+    if pos is None:
+        pos = _parse_position_contracts(raw.get("position"))
+    if pos is None or pos == 0:
+        return None
+    paid = _parse_dollars(raw.get("market_exposure_dollars"))
+    if paid is None:
+        paid = _parse_dollars(raw.get("total_traded_dollars"))
+    qty = abs(int(pos))
+    avg_cents = None
+    if paid is not None and qty > 0:
+        avg_cents = int(round(float(paid) / qty * 100.0))
+    return {
+        "ticker": ticker,
+        "net": int(pos),
+        "qty": qty,
+        "side": "YES" if int(pos) > 0 else "NO",
+        "paid_dollars": paid,
+        "avg_cents": avg_cents,
+        "fees_dollars": _parse_dollars(raw.get("fees_paid_dollars")),
+        "realized_pnl": _parse_dollars(raw.get("realized_pnl_dollars")),
+    }
+
+
+def format_position_money(
+    item: dict[str, Any], quote: "QuoteSnap | None"
+) -> str:
+    qty = int(item.get("qty") or 0)
+    side = str(item.get("side") or "YES").upper()
+    paid = item.get("paid_dollars")
+    avg = item.get("avg_cents")
+    if isinstance(avg, int):
+        paid_s = f"paid {avg}c"
+        if isinstance(paid, (int, float)):
+            paid_s += f" (${float(paid):.2f})"
+    elif isinstance(paid, (int, float)):
+        paid_s = f"paid ${float(paid):.2f}"
+    else:
+        paid_s = "paid ?"
+    bid = None
+    if quote is not None:
+        bid = quote.yes_bid if side == "YES" else quote.no_bid
+    now_dollars = None
+    if bid is not None and qty > 0:
+        now_dollars = qty * int(bid) / 100.0
+        now_s = f"now {int(bid)}c (${now_dollars:.2f})"
+    else:
+        now_s = "now ?"
+    pnl_s = ""
+    if isinstance(paid, (int, float)) and now_dollars is not None:
+        pnl = float(now_dollars) - float(paid)
+        sign = "+" if pnl >= 0 else "-"
+        pnl_s = f"  P/L {sign}${abs(pnl):.2f}"
+    return f"{paid_s}  {now_s}{pnl_s}"
+
+
+def fetch_market_positions(
     args: argparse.Namespace,
     *,
     tickers: Iterable[str] | None = None,
     timeout: float | None = None,
-) -> dict[str, int]:
-    """Fetch net YES positions (positive = long YES). Filter to tickers when given."""
+) -> dict[str, dict[str, Any]]:
+    """Fetch non-zero market positions with cost basis."""
     resolve_auth_settings(args, required=True)
     known = {str(t).upper() for t in (tickers or []) if t}
     params: dict[str, Any] = {"limit": 200, "count_filter": "position"}
@@ -1532,23 +1612,29 @@ def fetch_yes_positions(
     rows = response.get("market_positions") if isinstance(response, dict) else None
     if not isinstance(rows, list):
         raise RuntimeError(f"Unexpected /portfolio/positions response: {response!r}")
-
-    out: dict[str, int] = {}
+    details: dict[str, dict[str, Any]] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
-        ticker = str(row.get("ticker") or "").upper()
-        if not ticker:
+        parsed = parse_market_position(row)
+        if parsed is None:
             continue
+        ticker = str(parsed["ticker"])
         if known and ticker not in known:
             continue
-        pos = _parse_position_contracts(row.get("position_fp"))
-        if pos is None:
-            pos = _parse_position_contracts(row.get("position"))
-        if pos is None or pos == 0:
-            continue
-        out[ticker] = pos
-    return out
+        details[ticker] = parsed
+    return details
+
+
+def fetch_yes_positions(
+    args: argparse.Namespace,
+    *,
+    tickers: Iterable[str] | None = None,
+    timeout: float | None = None,
+) -> dict[str, int]:
+    """Fetch net YES positions (positive = long YES). Filter to tickers when given."""
+    details = fetch_market_positions(args, tickers=tickers, timeout=timeout)
+    return {t: int(d["net"]) for t, d in details.items()}
 
 
 def parse_resting_order(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -1645,17 +1731,17 @@ def refresh_exchange_positions(state: "BrowserState") -> str:
     known = {r.ticker.upper() for r in state.rows}
     known.update(b.ticker.upper() for b in SESSION_BETS.bets)
     try:
-        # Fetch all non-zero positions, then keep those related to this game/session.
-        all_pos = fetch_yes_positions(state.args, tickers=None)
-        filtered = {
-            t: n
-            for t, n in all_pos.items()
-            if t in known or any(t.endswith(state.game_code.upper()) for _ in [0])
-        }
-        # Prefer game-code suffix match so we catch props even if series list incomplete.
+        all_details = fetch_market_positions(state.args, tickers=None)
         game = state.game_code.upper()
-        filtered = {t: n for t, n in all_pos.items() if game in t or t in known}
-        SESSION_BETS.set_exchange_positions(filtered)
+        filtered = {
+            t: d
+            for t, d in all_details.items()
+            if game in t or t in known
+        }
+        SESSION_BETS.set_exchange_positions(
+            {t: int(d["net"]) for t, d in filtered.items()},
+            details=filtered,
+        )
         return f"positions refreshed: {len(filtered)} open (YES net)"
     except Exception as exc:  # noqa: BLE001
         SESSION_BETS.positions_error = str(exc)
@@ -1677,6 +1763,7 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
             continue
         side = "YES" if net > 0 else "NO"
         qty = abs(int(net))
+        detail = SESSION_BETS.exchange_position_details.get(ticker, {})
         items.append(
             {
                 "ticker": ticker,
@@ -1686,6 +1773,8 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
                 "source": "exchange",
                 "sellable": net > 0,  # sports UI sells YES longs for now
                 "net": int(net),
+                "paid_dollars": detail.get("paid_dollars"),
+                "avg_cents": detail.get("avg_cents"),
             }
         )
         seen.add(ticker)
@@ -3932,10 +4021,15 @@ def format_order_lines(state: BrowserState) -> list[str]:
                 )
         positions = [it for it in items if it.get("source") == "exchange"]
         if positions:
+            tickers = [str(it.get("ticker") or "") for it in positions if it.get("ticker")]
+            if tickers and not state.script_mode:
+                state.tracker.ensure_quotes(tickers, force=True)
             lines.append(f"POSITIONS {len(positions)}")
             for it in positions:
+                quote = state.tracker.quote(str(it.get("ticker") or ""))
+                money = format_position_money(it, quote)
                 lines.append(
-                    f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  "
+                    f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  {money}  "
                     f"{it.get('ticker', '')}  {it.get('title', '')}"
                 )
         if not resting and not positions:

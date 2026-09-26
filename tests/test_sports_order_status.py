@@ -6,7 +6,10 @@ from __future__ import annotations
 import unittest
 
 from kalshi_sports_trader import (
+    QuoteSnap,
     extract_filled_count_from_submit_info,
+    format_position_money,
+    parse_market_position,
     parse_resting_order,
 )
 
@@ -44,6 +47,22 @@ class TestFillCount(unittest.TestCase):
         self.assertEqual(parsed["qty"], 1)
         self.assertEqual(parsed["filled"], 0)
         self.assertEqual(parsed["side"], "YES")
+
+    def test_position_paid_and_mark(self) -> None:
+        parsed = parse_market_position(
+            {
+                "ticker": "KXNCAAF1HTEAMTOTAL-26SEP26MISSFLA-FLA8",
+                "position_fp": "1.00",
+                "market_exposure_dollars": "0.97",
+            }
+        )
+        assert parsed is not None
+        self.assertEqual(parsed["avg_cents"], 97)
+        self.assertAlmostEqual(parsed["paid_dollars"], 0.97)
+        money = format_position_money(parsed, QuoteSnap(yes_bid=82))
+        self.assertIn("paid 97c", money)
+        self.assertIn("now 82c", money)
+        self.assertIn("P/L -$", money)
 
     def test_missing(self) -> None:
         filled, src = extract_filled_count_from_submit_info({"response": {"order": {}}}, 1)
