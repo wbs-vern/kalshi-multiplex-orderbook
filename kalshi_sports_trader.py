@@ -79,8 +79,15 @@ from sports_engine.browse import (
     arm_fg_draft,
     arm_ncaaf_fg_draft,
     arm_ncaaf_td_draft,
+    arm_nhl_goal_draft,
+    arm_nhl_ot_draft,
+    arm_nhl_pend_draft,
     arm_safety_draft,
     arm_qend_draft,
+    apply_nhl_goal_draft,
+    apply_nhl_ot_draft,
+    apply_nhl_pend_draft,
+    nhl_period_label,
     arm_td_draft,
     apply_extra_draft,
     apply_extra_miss,
@@ -96,6 +103,7 @@ from sports_engine.browse import (
 )
 from sports_engine.catalog import (
     is_college_rows,
+    is_nhl_rows,
     resolve_game_team,
     row_series,
     tab_complete_team,
@@ -3066,6 +3074,12 @@ def _college_mode(state: BrowserState) -> bool:
     return is_college_rows(state.rows)
 
 
+def _nhl_mode(state: BrowserState) -> bool:
+    if str(state.seed_series or "").upper().startswith("KXNHL"):
+        return True
+    return is_nhl_rows(state.rows)
+
+
 def _sync_draft_intent(state: BrowserState) -> None:
     """If a TD draft is open, re/ru/pat/d updates legs when those tokens change."""
     if state.session is None or state.draft is None:
@@ -3197,6 +3211,12 @@ def confirm_td_draft(state: BrowserState) -> None:
         recorded = apply_extra_draft(state.session, draft)
     elif draft.kind == "qend":
         recorded = apply_qend_draft(state.session, draft)
+    elif draft.kind == "nhl_goal":
+        recorded = apply_nhl_goal_draft(state.session, draft)
+    elif draft.kind == "nhl_pend":
+        recorded = apply_nhl_pend_draft(state.session, draft)
+    elif draft.kind == "nhl_ot":
+        recorded = apply_nhl_ot_draft(state.session, draft)
     else:
         recorded = apply_td_draft(state.session, draft)
     state.session.record_play(
@@ -3326,6 +3346,44 @@ def handle_filter_enter(state: BrowserState) -> None:
             return
         state.draft = draft
         state.filter_text = f"{q.extra} "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "pend" and _nhl_mode(state) and state.session is not None:
+        draft, _cands, msg = arm_nhl_pend_draft(
+            state.session, state.rows, quantity=_play_quantity(state)
+        )
+        state.draft = draft
+        state.filter_text = "pend "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "ot" and _nhl_mode(state) and state.session is not None:
+        draft, _cands, msg = arm_nhl_ot_draft(
+            state.session, state.rows, quantity=_play_quantity(state)
+        )
+        state.draft = draft
+        state.filter_text = "ot "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "goal" and _nhl_mode(state) and state.session is not None:
+        st = state.session.state()
+        if not q.name_tokens:
+            state.message = f"goal which team? {st.away.lower()} / {st.home.lower()}"
+            return
+        team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+        if not team:
+            handle_filter_tab(state)
+            return
+        draft, _cands, msg = arm_nhl_goal_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+        )
+        state.draft = draft
+        state.filter_text = f"{team.lower()} g "
         state.message = msg
         _log_script_draft(state)
         return
@@ -4020,6 +4078,20 @@ NCAAF prompt  (no market list, no /)
   q             quit
 """.strip()
 
+NHL_PROMPT_HELP = """
+NHL prompt  (no market list, no /)
+  fl g          Florida goal +1 and newly cleared overs
+  sj g          San Jose goal
+  pend          end this period (P3 not-tied also game + NO OT)
+  ot            overtime started (YES OT 1+)
+  o             orders
+  rb            undo last play, then y/n to sell those legs
+  empty Enter   send the armed bundle
+  c             cancel armed bundle and last command (not sent)
+  save NAME     snapshot score/plays/sent markets (no orders)
+  q             quit
+""".strip()
+
 
 def format_game_stats(state: BrowserState) -> str:
     if state.session is None:
@@ -4028,9 +4100,13 @@ def format_game_stats(state: BrowserState) -> str:
     args = state.args
     pending = state.session.pending_extra_team
     live_raw = "LIVE" if getattr(args, "live", False) else "dry-run"
-    qbit = f"OT{st.quarter - 4}" if st.quarter >= 5 else f"Q{st.quarter}"
+    nhl = _nhl_mode(state)
+    if nhl:
+        qbit = nhl_period_label(st.quarter)
+    else:
+        qbit = f"OT{st.quarter - 4}" if st.quarter >= 5 else f"Q{st.quarter}"
     extra = ""
-    if pending:
+    if pending and not nhl:
         extra = (
             f"  {paint(args, 'muted', 'extra')} "
             f"{paint(args, 'home' if str(pending).upper() == st.home.upper() else 'away', pending)}"
@@ -4042,7 +4118,7 @@ def format_game_stats(state: BrowserState) -> str:
         f"{paint(args, 'muted', '-')}"
         f"{paint(args, 'score_home', st.home_score)} "
         f"{paint(args, 'home', st.home)}"
-        f"  {paint(args, 'muted', 'tds')} {paint(args, 'tds', st.game_tds)}"
+        f"{'' if nhl else '  ' + paint(args, 'muted', 'tds') + ' ' + paint(args, 'tds', st.game_tds)}"
         f"{extra}  "
         f"{paint(args, 'live' if live_raw == 'LIVE' else 'dry', live_raw)}"
     )
@@ -4243,7 +4319,7 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
     if low in {"q", "quit", "exit"}:
         return ["quit"]
     if low in {"h", "help", "?"}:
-        return [PROMPT_HELP]
+        return [NHL_PROMPT_HELP if _nhl_mode(state) else PROMPT_HELP]
     if low in {"o", "orders"}:
         return format_order_lines(state)
     if low in {"rb", "rollback"}:
@@ -5311,10 +5387,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.browse:
         college = str(seed_series or "").upper().startswith("KXNCAAF") or is_college_rows(rows)
-        if college:
+        nhl = str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
+        if college or nhl:
+            kind = "NHL" if nhl else "NCAAF"
             eprint(
                 f"discovered {len(rows)} markets across {len(hits)} series "
-                f"in {elapsed:.1f}s; NCAAF prompt ({args.kalshi_env}/{mode})"
+                f"in {elapsed:.1f}s; {kind} prompt ({args.kalshi_env}/{mode})"
             )
             return run_college_prompt(
                 seed_series=seed_series,

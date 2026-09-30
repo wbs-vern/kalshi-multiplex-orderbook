@@ -11,6 +11,7 @@ from typing import Any, Sequence
 from .catalog import (
     find_player_first_td,
     football_team,
+    is_nhl_rows,
     player_last_names,
     resolve_game_team,
     team_abbrev_from_row,
@@ -23,6 +24,8 @@ from .session import SportsSession
 from .strategies.fg_ladder import FgLadderStrategy, preview_fg_ladder
 from .strategies.extra_points import extra_points_for, preview_extra_overs
 from .strategies.ncaaf_td import preview_ncaaf_td
+from .strategies.nhl_goal import NhlGoalStrategy, preview_nhl_goal
+from .strategies.nhl_period import NhlPeriodStrategy, preview_nhl_ot, preview_nhl_pend
 from .strategies.quarter_end import QuarterEndStrategy, preview_qend
 from .strategies.td_cluster import TdClusterStrategy, preview_td_cluster
 from .strategy_engine import StrategyEngine
@@ -44,13 +47,15 @@ class DraftPlay:
 
 def make_browse_session(game_code: str, rows: Sequence[Any]) -> SportsSession:
     away, home = teams_from_rows(rows, game_code)
+    if is_nhl_rows(rows):
+        engines = [NhlGoalStrategy(rows), NhlPeriodStrategy(rows)]
+    else:
+        engines = [TdClusterStrategy(rows), FgLadderStrategy(rows), QuarterEndStrategy(rows)]
     return SportsSession(
         game_code=game_code,
         away=away,
         home=home,
-        strategy_engine=StrategyEngine(
-            [TdClusterStrategy(rows), FgLadderStrategy(rows), QuarterEndStrategy(rows)]
-        ),
+        strategy_engine=StrategyEngine(engines),
     )
 
 
@@ -493,6 +498,170 @@ def _qend_extra(st: Any) -> str:
     if q >= 5:
         return " · still tied · OT" if tied else " · also game"
     return ""
+
+
+def _disarm_previous(session: SportsSession, previous: DraftPlay | None) -> None:
+    if previous is None:
+        return
+    for armed_id in previous.armed_ids:
+        try:
+            session.arming.disarm(armed_id)
+        except KeyError:
+            pass
+
+
+def nhl_period_label(quarter: int) -> str:
+    q = int(quarter or 1)
+    return "OT" if q >= 4 else f"P{q}"
+
+
+def arm_nhl_goal_draft(
+    session: SportsSession,
+    rows: Sequence[Any],
+    query: PlayQuery,
+    *,
+    quantity: int = 1,
+    previous: DraftPlay | None = None,
+) -> tuple[DraftPlay | None, list[CandidateBet], str]:
+    st = session.state()
+    token = query.name_tokens[0] if query.name_tokens else ""
+    team = resolve_game_team(token, st.away, st.home)
+    if not team:
+        return previous, [], f"goal team? {st.away.lower()} or {st.home.lower()}"
+    _disarm_previous(session, previous)
+    cands = preview_nhl_goal(rows, st, team, sent=session.sent_markets)
+    session.arming.observe(cands)
+    armed_ids = [session.arm(c.candidate_id, quantity=quantity).armed_id for c in cands]
+    draft = DraftPlay(
+        player="",
+        name_tokens=(team.lower(),),
+        kind="nhl_goal",
+        armed_ids=armed_ids,
+        team=team,
+        team_key=team.lower(),
+        display=team,
+    )
+    return (
+        draft,
+        cands,
+        format_candidates(cands, armed=True) + f" · {team.lower()} goal · Enter confirms",
+    )
+
+
+def apply_nhl_goal_draft(session: SportsSession, draft: DraftPlay) -> str:
+    st = session.state()
+    event = GameEvent(
+        type=EventType.SCORE,
+        team=draft.team,
+        quarter=st.quarter,
+        payload={"points": 1, "sport": "nhl", "team_key": draft.team_key},
+        source="browse-confirm",
+        raw=f"{draft.team} g",
+    )
+    session.ingest(event, evaluate=False)
+    st2 = session.state()
+    return (
+        f"recorded {draft.team} goal · "
+        f"{nhl_period_label(st2.quarter)} {st2.away} {st2.away_score}-{st2.home_score} {st2.home}"
+    )
+
+
+def arm_nhl_pend_draft(
+    session: SportsSession,
+    rows: Sequence[Any],
+    *,
+    quantity: int = 1,
+    previous: DraftPlay | None = None,
+) -> tuple[DraftPlay | None, list[CandidateBet], str]:
+    st = session.state()
+    _disarm_previous(session, previous)
+    cands = preview_nhl_pend(rows, st, sent=session.sent_markets)
+    session.arming.observe(cands)
+    armed_ids = [session.arm(c.candidate_id, quantity=quantity).armed_id for c in cands]
+    label = nhl_period_label(st.quarter)
+    draft = DraftPlay(
+        player="",
+        name_tokens=(),
+        kind="nhl_pend",
+        armed_ids=armed_ids,
+        display=label,
+    )
+    away_p = st.away_score - st.away_score_at_q_start
+    home_p = st.home_score - st.home_score_at_q_start
+    extra = ""
+    tied = st.away_score == st.home_score
+    if st.quarter == 3:
+        extra = " · tied · type ot" if tied else " · also game · NO OT"
+    return (
+        draft,
+        cands,
+        format_candidates(cands, armed=True)
+        + f" · {label} {st.away} {away_p}-{home_p} {st.home}{extra} · Enter ends period",
+    )
+
+
+def apply_nhl_pend_draft(session: SportsSession, draft: DraftPlay) -> str:
+    st = session.state()
+    event = GameEvent(
+        type=EventType.QUARTER,
+        quarter=st.quarter,
+        payload={"end": True, "regulation_periods": 3, "sport": "nhl"},
+        source="browse-confirm",
+        raw="pend",
+    )
+    session.ingest(event, evaluate=False)
+    st2 = session.state()
+    ended = nhl_period_label(st.quarter)
+    now = nhl_period_label(st2.quarter)
+    note = ""
+    if st.quarter == 3 and st2.quarter >= 4:
+        note = " · OT"
+    return (
+        f"recorded {ended} end{note} · "
+        f"now {now} {st2.away} {st2.away_score}-{st2.home_score} {st2.home}"
+    )
+
+
+def arm_nhl_ot_draft(
+    session: SportsSession,
+    rows: Sequence[Any],
+    *,
+    quantity: int = 1,
+    previous: DraftPlay | None = None,
+) -> tuple[DraftPlay | None, list[CandidateBet], str]:
+    st = session.state()
+    _disarm_previous(session, previous)
+    cands = preview_nhl_ot(rows, st, sent=session.sent_markets)
+    session.arming.observe(cands)
+    armed_ids = [session.arm(c.candidate_id, quantity=quantity).armed_id for c in cands]
+    draft = DraftPlay(
+        player="",
+        name_tokens=(),
+        kind="nhl_ot",
+        armed_ids=armed_ids,
+        display="OT",
+    )
+    return draft, cands, format_candidates(cands, armed=True) + " · OT start · Enter confirms"
+
+
+def apply_nhl_ot_draft(session: SportsSession, draft: DraftPlay) -> str:
+    st = session.state()
+    if st.quarter < 4:
+        session.ingest(
+            GameEvent(
+                type=EventType.QUARTER,
+                quarter=4,
+                payload={"ot": True, "sport": "nhl"},
+                source="browse-confirm",
+                raw="ot",
+            ),
+            evaluate=False,
+        )
+    st2 = session.state()
+    return (
+        f"recorded OT start · "
+        f"OT {st2.away} {st2.away_score}-{st2.home_score} {st2.home}"
+    )
 
 
 def arm_qend_draft(

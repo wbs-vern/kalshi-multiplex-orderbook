@@ -58,10 +58,12 @@ class GameStateEngine:
             elif state.quarter == 4:
                 event.payload["away_this_h"] = state.away_score - state.away_score_at_half
                 event.payload["home_this_h"] = state.home_score - state.home_score_at_half
-            if state.quarter < 4:
+            max_reg = int(event.payload.get("regulation_periods") or 4)
+            if state.quarter < max_reg:
                 state.quarter += 1
             elif state.away_score == state.home_score:
-                state.quarter = 5 if state.quarter == 4 else int(state.quarter) + 1
+                nxt = max_reg + 1
+                state.quarter = nxt if state.quarter == max_reg else int(state.quarter) + 1
             state.away_score_at_q_start = state.away_score
             state.home_score_at_q_start = state.home_score
         elif event.type is EventType.QUARTER and event.quarter is not None:

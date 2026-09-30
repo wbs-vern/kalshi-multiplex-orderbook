@@ -30,7 +30,17 @@ NCAA_TEAM_ABBREVS = frozenset(
         "WISC", "WKU", "WSU", "WYO",
     }
 )
-TEAM_ABBREVS = NFL_TEAM_ABBREVS | NCAA_TEAM_ABBREVS
+# Kalshi NHL suffixes are 2–3 letters (FLA/SJ, TOR/BOS, …).
+NHL_TEAM_ABBREVS = frozenset(
+    {
+        "ANA", "ARI", "BOS", "BUF", "CAR", "CBJ", "CGY", "CHI", "COL",
+        "DAL", "DET", "EDM", "FLA", "LA", "LAK", "MIN", "MTL", "NJ",
+        "NJD", "NSH", "NYI", "NYR", "OTT", "PHI", "PIT", "SEA", "SJ",
+        "SJS", "STL", "TB", "TBL", "TOR", "UTA", "VAN", "VGK", "WPG",
+        "WSH",
+    }
+)
+TEAM_ABBREVS = NFL_TEAM_ABBREVS | NCAA_TEAM_ABBREVS | NHL_TEAM_ABBREVS
 Q_TOTAL_SERIES = {
     1: "KXNFL1QTOTAL",
     2: "KXNFL2QTOTAL",
@@ -68,6 +78,23 @@ NFL_H_TEAM_TOTAL_SERIES = {
 }
 NFL_GAME_TOTAL_SERIES = "KXNFLTOTAL"
 NFL_TEAM_TOTAL_SERIES = "KXNFLTEAMTOTAL"
+NHL_GAME_WINNER_SERIES = "KXNHLGAME"
+NHL_GAME_SPREAD_SERIES = "KXNHLSPREAD"
+NHL_GAME_TOTAL_SERIES = "KXNHLTOTAL"
+NHL_TEAM_TOTAL_SERIES = "KXNHLTEAMTOTAL"
+NHL_OT_SERIES = "KXNHLOT"
+NHL_F10G_SERIES = "KXNHLF10G"
+NHL_P_WINNER_SERIES = {1: "KXNHL1P", 2: "KXNHL2P", 3: "KXNHL3P"}
+NHL_P_SPREAD_SERIES = {
+    1: "KXNHL1PSPREAD",
+    2: "KXNHL2PSPREAD",
+    3: "KXNHL3PSPREAD",
+}
+NHL_P_TOTAL_SERIES = {
+    1: "KXNHL1PTOTAL",
+    2: "KXNHL2PTOTAL",
+    3: "KXNHL3PTOTAL",
+}
 NCAAF_Q_WINNER_SERIES = {
     1: "KXNCAAF1Q",
     2: "KXNCAAF2Q",
@@ -140,6 +167,10 @@ def is_college_rows(rows: Sequence[Any]) -> bool:
     return any(str(row_series(row)).startswith("KXNCAAF") for row in rows)
 
 
+def is_nhl_rows(rows: Sequence[Any]) -> bool:
+    return any(str(row_series(row)).startswith("KXNHL") for row in rows)
+
+
 def teams_from_rows(rows: Sequence[Any], game_code: str) -> tuple[str, str]:
     away, home = teams_from_game_code(game_code)
     if away != "AWAY" and home != "HOME":
@@ -147,7 +178,12 @@ def teams_from_rows(rows: Sequence[Any], game_code: str) -> tuple[str, str]:
     skip = {"NONE", "TIE", "Y", "N"}
     codes: list[str] = []
     for row in rows:
-        if row_series(row) not in {"KXNCAAFGAME", "KXNFLGAME", "KXNCAAFFIRSTTDTEAM"}:
+        if row_series(row) not in {
+            "KXNCAAFGAME",
+            "KXNFLGAME",
+            "KXNHLGAME",
+            "KXNCAAFFIRSTTDTEAM",
+        }:
             continue
         suffix = ticker_parts(str(getattr(row, "ticker", "") or ""))[2]
         if not suffix or suffix in skip or suffix in codes:

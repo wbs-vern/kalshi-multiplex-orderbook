@@ -8,6 +8,9 @@ KIND_TD = frozenset({"td", "touchdown", "touchdowns"})
 KIND_FG = frozenset({"fg", "fieldgoal", "fieldgoals"})
 KIND_SAF = frozenset({"saf", "safety", "safeties"})
 KIND_QEND = frozenset({"qend", "endq", "endqtr"})
+KIND_GOAL = frozenset({"g", "goal", "goals"})
+KIND_PEND = frozenset({"pend", "endp", "endperiod"})
+KIND_OT = frozenset({"ot", "overtime"})
 INTENT_REC = frozenset({"re", "rec", "recv", "receiving"})
 INTENT_RUSH = frozenset({"ru", "rush", "rushing"})
 INTENT_DEF = frozenset({"d", "def", "dst", "st"})
@@ -16,13 +19,16 @@ TWO_PT_TOKENS = frozenset({"2pt", "twopt", "two"})
 NO_PAT_TOKENS = frozenset({"nopat", "noxp", "misspat"})
 NO_2PT_TOKENS = frozenset({"no2pt", "miss2pt"})
 EXTRA_TOKENS = PAT_TOKENS | TWO_PT_TOKENS | NO_PAT_TOKENS | NO_2PT_TOKENS
-RESERVED = KIND_TD | KIND_FG | KIND_SAF | KIND_QEND | INTENT_REC | INTENT_RUSH | INTENT_DEF | EXTRA_TOKENS
+RESERVED = (
+    KIND_TD | KIND_FG | KIND_SAF | KIND_QEND | KIND_GOAL | KIND_PEND | KIND_OT
+    | INTENT_REC | INTENT_RUSH | INTENT_DEF | EXTRA_TOKENS
+)
 
 
 @dataclass(frozen=True)
 class PlayQuery:
     name_tokens: tuple[str, ...]
-    kind: str | None  # "td" | "fg" | "saf" | "qend" | None
+    kind: str | None  # td | fg | saf | qend | goal | pend | ot | None
     intent: str | None  # "receiving" | "rush" | "defense" | None
     pat: bool = False
     extra: str | None = None  # pat | 2pt | nopat | no2pt
@@ -47,8 +53,11 @@ class PlayQuery:
         if self.kind == "saf":
             toks = [t for t in toks if len(t) >= 2]
             return toks
-        if self.kind == "qend":
+        if self.kind in {"qend", "pend", "ot"}:
             return []
+        if self.kind == "goal":
+            toks = [t for t in toks if len(t) >= 2]
+            return toks
         return toks
 
 
@@ -74,6 +83,12 @@ def parse_play_query(text: str) -> PlayQuery:
             kind = "saf"
         elif tok in KIND_QEND:
             kind = "qend"
+        elif tok in KIND_GOAL:
+            kind = "goal"
+        elif tok in KIND_PEND:
+            kind = "pend"
+        elif tok in KIND_OT:
+            kind = "ot"
         elif tok in NO_PAT_TOKENS:
             extra = "nopat"
         elif tok in NO_2PT_TOKENS:
