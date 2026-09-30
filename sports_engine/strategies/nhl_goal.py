@@ -19,6 +19,7 @@ from ..catalog import (
     team_abbrev_from_row,
 )
 from ..models import BetSide, CandidateBet, CandidateStatus, GameState
+from ..play_protocol import parse_elapsed_clock
 
 
 def _add(
@@ -61,6 +62,7 @@ def preview_nhl_goal(
     team_token: str,
     *,
     sent: set[str] | None = None,
+    elapsed_s: int | None = None,
 ) -> list[CandidateBet]:
     team = resolve_game_team(team_token, game_state.away, game_state.home)
     if not team:
@@ -96,11 +98,17 @@ def preview_nhl_goal(
     ):
         _add(out, sent_ids, row, BetSide.YES, f"YES — {team} over {_floor_label(row)}")
 
-    if period == 1 and game_pts <= 0:
+    clock_s = elapsed_s
+    if clock_s is None:
+        clock_s = parse_elapsed_clock(str(game_state.clock or ""))
+    if period == 1 and clock_s is not None:
         for row in rows:
             if row_series(row) != NHL_F10G_SERIES:
                 continue
-            _add(out, sent_ids, row, BetSide.YES, "YES — goal in first 10 min")
+            if clock_s < 600:
+                _add(out, sent_ids, row, BetSide.YES, "YES — goal in first 10 min")
+            else:
+                _add(out, sent_ids, row, BetSide.NO, "NO — goal in first 10 min")
 
     if period >= 4:
         away_after = int(game_state.away_score)
@@ -208,4 +216,9 @@ class NhlGoalStrategy:
             return []
         if str(event.payload.get("sport") or "") != "nhl":
             return []
-        return preview_nhl_goal(self.rows, game_state, event.team)
+        return preview_nhl_goal(
+            self.rows,
+            game_state,
+            event.team,
+            elapsed_s=parse_elapsed_clock(str(event.clock or game_state.clock or "")),
+        )

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from ..catalog import (
+    NHL_F10G_SERIES,
     NHL_GAME_SPREAD_SERIES,
     NHL_GAME_TOTAL_SERIES,
     NHL_GAME_WINNER_SERIES,
@@ -61,7 +62,46 @@ def preview_nhl_pend(
         for cand in out:
             cand.strategy_id = "nhl_period"
             cand.trigger = "pend"
+    if ended == 1 and (away_p + home_p) == 0:
+        for row in rows:
+            if row_series(row) != NHL_F10G_SERIES:
+                continue
+            mid = market_id(row)
+            if not mid or mid in sent_ids:
+                continue
+            out.append(
+                CandidateBet(
+                    strategy_id="nhl_period",
+                    market_id=mid,
+                    side=BetSide.NO,
+                    reason="NO — goal in first 10 min",
+                    trigger="pend",
+                    suggested_quantity=1,
+                    status=CandidateStatus.ELIGIBLE,
+                )
+            )
     tied = int(game_state.away_score) == int(game_state.home_score)
+    if ended == 3 and tied:
+        for row in rows:
+            if row_series(row) != NHL_OT_SERIES:
+                continue
+            mid = market_id(row)
+            if not mid or mid in sent_ids:
+                continue
+            floor = row_floor(row)
+            if floor is not None and floor > 1:
+                continue
+            out.append(
+                CandidateBet(
+                    strategy_id="nhl_period",
+                    market_id=mid,
+                    side=BetSide.YES,
+                    reason="YES — overtime",
+                    trigger="pend",
+                    suggested_quantity=1,
+                    status=CandidateStatus.ELIGIBLE,
+                )
+            )
     if ended == 3 and not tied:
         _settle_period(
             rows,
@@ -100,12 +140,20 @@ def preview_nhl_pend(
     return out
 
 
+def regulation_ended_tied(game_state: GameState) -> bool:
+    return bool(getattr(game_state, "regulation_ended", False)) and (
+        int(game_state.away_score) == int(game_state.home_score)
+    )
+
+
 def preview_nhl_ot(
     rows: Sequence[Any],
     game_state: GameState,
     *,
     sent: set[str] | None = None,
 ) -> list[CandidateBet]:
+    if not regulation_ended_tied(game_state):
+        return []
     sent_ids = {s.upper() for s in (sent or set())}
     out: list[CandidateBet] = []
     for row in rows:

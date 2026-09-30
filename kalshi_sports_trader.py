@@ -2928,6 +2928,7 @@ class BrowserState:
     script_log: list[dict[str, Any]] = field(default_factory=list)
     rollback_offer: Any = None
     order_echo: list[str] = field(default_factory=list)
+    confirm_report: dict[str, int] = field(default_factory=dict)
 
     def market_available(self, row: MarketRow) -> bool:
         if self.session is None:
@@ -3149,9 +3150,16 @@ def confirm_td_draft(state: BrowserState) -> None:
         }
         for b in armed
     ]
-    sent = 0
+    submitted: list[str] = []
+    skipped: list[str] = []
+    failed: list[str] = []
     missed: list[str] = []
     state.order_echo = []
+
+    def _note(line: str) -> None:
+        state.order_echo.append(line)
+        _echo_order(state.args, line)
+
     if not state.script_mode:
         brute = bool(getattr(state.args, "brute_force", False))
         tickers = [b.market_id for b in armed]
@@ -3162,7 +3170,9 @@ def confirm_td_draft(state: BrowserState) -> None:
             for bet in armed:
                 row = next((r for r in state.rows if r.ticker.upper() == bet.market_id.upper()), None)
                 if row is None:
+                    skipped.append(bet.market_id)
                     missed.append(bet.market_id)
+                    _note(f"ORDER SKIPPED: {bet.market_id} missing ticker")
                     continue
                 quote = state.tracker.quote(row.ticker)
                 live = bool(getattr(state.args, "live", False))
@@ -3182,8 +3192,9 @@ def confirm_td_draft(state: BrowserState) -> None:
                         note=note,
                         side=side,
                     )
-                    state.order_echo.append(f"ORDER STATUS: {note}")
-                    sent += 1
+                    _note(f"ORDER SUBMITTING: {note}")
+                    _note(f"ORDER STATUS: {note} (not submitted; memory-log)")
+                    submitted.append(row.ticker)
                     continue
                 if side == "no":
                     ok, status = buy_no_for_market(args=state.args, row=row, quote=quote)
@@ -3191,14 +3202,15 @@ def confirm_td_draft(state: BrowserState) -> None:
                     ok, status = buy_yes_for_market(args=state.args, row=row, quote=quote)
                 state.order_echo.append(f"ORDER STATUS: {status}")
                 if ok:
-                    sent += 1
+                    submitted.append(row.ticker)
                 else:
+                    failed.append(row.ticker)
                     missed.append(short_label(status, 40))
         finally:
             state.order_busy = False
             state.last_order_ts = time.time()
     else:
-        sent = len(would_send)
+        submitted = [str(item.get("ticker") or "") for item in would_send]
         state.script_log.append({"event": "confirm", "would_send": would_send})
     pending_before = state.session.pending_extra_team
     before_n = len(state.session.store.events())
@@ -3232,8 +3244,18 @@ def confirm_td_draft(state: BrowserState) -> None:
         except KeyError:
             pass
     state.draft = None
+    ready_n = len(armed)
+    state.confirm_report = {
+        "ready": ready_n,
+        "submitted": len(submitted),
+        "skipped": len(skipped),
+        "failed": len(failed),
+    }
     extra = f" · missed {len(missed)}" if missed else ""
-    state.message = f"sent {sent}/{len(armed)}{extra} · {recorded}"
+    state.message = (
+        f"SUBMITTED {len(submitted)} · SKIPPED {len(skipped)} · FAILED {len(failed)}"
+        f" · sent {len(submitted)}/{ready_n}{extra} · {recorded}"
+    )
     state.filter_text = ""
     state.committed_player = ""
     state.cursor = 0
@@ -3362,6 +3384,9 @@ def handle_filter_enter(state: BrowserState) -> None:
         draft, _cands, msg = arm_nhl_ot_draft(
             state.session, state.rows, quantity=_play_quantity(state)
         )
+        if draft is None:
+            state.message = msg
+            return
         state.draft = draft
         state.filter_text = "ot "
         state.message = msg
@@ -3383,7 +3408,8 @@ def handle_filter_enter(state: BrowserState) -> None:
             quantity=_play_quantity(state),
         )
         state.draft = draft
-        state.filter_text = f"{team.lower()} g "
+        clock = f" {q.clock}" if q.clock else ""
+        state.filter_text = f"{team.lower()} g{clock} "
         state.message = msg
         _log_script_draft(state)
         return
@@ -4081,9 +4107,10 @@ NCAAF prompt  (no market list, no /)
 NHL_PROMPT_HELP = """
 NHL prompt  (no market list, no /)
   fl g          Florida goal +1 and newly cleared overs
+  fl g 8:23     elapsed clock (first-10 YES only before 10:00)
   sj g          San Jose goal
-  pend          end this period (P3 not-tied also game + NO OT)
-  ot            overtime started (YES OT 1+)
+  pend          end this period (P3 tied = OT YES; not-tied = game + NO OT)
+  ot            only after regulation ended tied
   o             orders
   rb            undo last play, then y/n to sell those legs
   empty Enter   send the armed bundle
@@ -4374,6 +4401,13 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             if bool(getattr(state.args, "_echo_orders", False))
             else list(state.order_echo)
         )
+        report = state.confirm_report or {}
+        if report:
+            lines.append(
+                f"SUBMITTED {int(report.get('submitted') or 0)} "
+                f"SKIPPED {int(report.get('skipped') or 0)} "
+                f"FAILED {int(report.get('failed') or 0)}"
+            )
         lines.append(state.message or "sent")
         return lines
     if state.draft is not None:

@@ -19,13 +19,18 @@ from .catalog import (
     unique_player_rows,
 )
 from .models import CandidateBet, EventType, GameEvent
-from .play_protocol import PlayQuery
+from .play_protocol import PlayQuery, parse_elapsed_clock
 from .session import SportsSession
 from .strategies.fg_ladder import FgLadderStrategy, preview_fg_ladder
 from .strategies.extra_points import extra_points_for, preview_extra_overs
 from .strategies.ncaaf_td import preview_ncaaf_td
 from .strategies.nhl_goal import NhlGoalStrategy, preview_nhl_goal
-from .strategies.nhl_period import NhlPeriodStrategy, preview_nhl_ot, preview_nhl_pend
+from .strategies.nhl_period import (
+    NhlPeriodStrategy,
+    preview_nhl_ot,
+    preview_nhl_pend,
+    regulation_ended_tied,
+)
 from .strategies.quarter_end import QuarterEndStrategy, preview_qend
 from .strategies.td_cluster import TdClusterStrategy, preview_td_cluster
 from .strategy_engine import StrategyEngine
@@ -43,6 +48,7 @@ class DraftPlay:
     display: str = ""
     pat: bool = False
     college: bool = False
+    clock: str | None = None
 
 
 def make_browse_session(game_code: str, rows: Sequence[Any]) -> SportsSession:
@@ -529,7 +535,11 @@ def arm_nhl_goal_draft(
     if not team:
         return previous, [], f"goal team? {st.away.lower()} or {st.home.lower()}"
     _disarm_previous(session, previous)
-    cands = preview_nhl_goal(rows, st, team, sent=session.sent_markets)
+    clock = query.clock or st.clock
+    elapsed_s = parse_elapsed_clock(str(clock or ""))
+    cands = preview_nhl_goal(
+        rows, st, team, sent=session.sent_markets, elapsed_s=elapsed_s
+    )
     session.arming.observe(cands)
     armed_ids = [session.arm(c.candidate_id, quantity=quantity).armed_id for c in cands]
     draft = DraftPlay(
@@ -540,6 +550,7 @@ def arm_nhl_goal_draft(
         team=team,
         team_key=team.lower(),
         display=team,
+        clock=clock,
     )
     return (
         draft,
@@ -554,9 +565,10 @@ def apply_nhl_goal_draft(session: SportsSession, draft: DraftPlay) -> str:
         type=EventType.SCORE,
         team=draft.team,
         quarter=st.quarter,
+        clock=draft.clock,
         payload={"points": 1, "sport": "nhl", "team_key": draft.team_key},
         source="browse-confirm",
-        raw=f"{draft.team} g",
+        raw=f"{draft.team} g {draft.clock or ''}".strip(),
     )
     session.ingest(event, evaluate=False)
     st2 = session.state()
@@ -591,7 +603,7 @@ def arm_nhl_pend_draft(
     extra = ""
     tied = st.away_score == st.home_score
     if st.quarter == 3:
-        extra = " · tied · type ot" if tied else " · also game · NO OT"
+        extra = " · tied · OT YES" if tied else " · also game · NO OT"
     return (
         draft,
         cands,
@@ -630,6 +642,12 @@ def arm_nhl_ot_draft(
     previous: DraftPlay | None = None,
 ) -> tuple[DraftPlay | None, list[CandidateBet], str]:
     st = session.state()
+    if not regulation_ended_tied(st):
+        return (
+            None,
+            [],
+            "ERROR: overtime cannot be confirmed until regulation has ended tied",
+        )
     _disarm_previous(session, previous)
     cands = preview_nhl_ot(rows, st, sent=session.sent_markets)
     session.arming.observe(cands)

@@ -128,6 +128,7 @@ class GameState:
     home_score_at_q_start: int = 0
     away_score_at_half: int = 0
     home_score_at_half: int = 0
+    regulation_ended: bool = False
 
     @property
     def game_tds(self) -> int:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+CLOCK_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 
 KIND_TD = frozenset({"td", "touchdown", "touchdowns"})
 KIND_FG = frozenset({"fg", "fieldgoal", "fieldgoals"})
@@ -32,6 +35,7 @@ class PlayQuery:
     intent: str | None  # "receiving" | "rush" | "defense" | None
     pat: bool = False
     extra: str | None = None  # pat | 2pt | nopat | no2pt
+    clock: str | None = None  # elapsed MM:SS
     raw: str = ""
 
     def is_complete_td(self) -> bool:
@@ -61,12 +65,24 @@ class PlayQuery:
         return toks
 
 
+def parse_elapsed_clock(tok: str) -> int | None:
+    """Elapsed MM:SS. 10:00 is 600 seconds, not first-10."""
+    match = CLOCK_RE.fullmatch(str(tok or "").strip())
+    if not match:
+        return None
+    minutes, seconds = int(match.group(1)), int(match.group(2))
+    if seconds >= 60:
+        return None
+    return minutes * 60 + seconds
+
+
 def parse_play_query(text: str) -> PlayQuery:
     raw = str(text or "")
     intent: str | None = None
     kind: str | None = None
     pat = False
     extra: str | None = None
+    clock: str | None = None
     name: list[str] = []
     for tok in raw.lower().split():
         if tok in INTENT_REC:
@@ -98,10 +114,18 @@ def parse_play_query(text: str) -> PlayQuery:
         elif tok in PAT_TOKENS:
             pat = True
             extra = extra or "pat"
+        elif parse_elapsed_clock(tok) is not None:
+            clock = tok
         else:
             name.append(tok)
     return PlayQuery(
-        name_tokens=tuple(name), kind=kind, intent=intent, pat=pat, extra=extra, raw=raw
+        name_tokens=tuple(name),
+        kind=kind,
+        intent=intent,
+        pat=pat,
+        extra=extra,
+        clock=clock,
+        raw=raw,
     )
 
 
