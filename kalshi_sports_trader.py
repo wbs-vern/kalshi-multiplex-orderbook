@@ -251,6 +251,26 @@ NCAAF_PRIORITY_SERIES = [
     "KXNCAAFOT",
 ]
 
+# NHL game-scoped series proven on KXNHLGAME-26OCT01FLASJ (HTTP 200).
+# Player goal/saves series 404 on that event — do not invent them here.
+NHL_PRIORITY_SERIES = [
+    "KXNHLGAME",
+    "KXNHLSPREAD",
+    "KXNHLTOTAL",
+    "KXNHLTEAMTOTAL",
+    "KXNHL1P",
+    "KXNHL1PSPREAD",
+    "KXNHL1PTOTAL",
+    "KXNHL2P",
+    "KXNHL2PSPREAD",
+    "KXNHL2PTOTAL",
+    "KXNHL3P",
+    "KXNHL3PSPREAD",
+    "KXNHL3PTOTAL",
+    "KXNHLOT",
+    "KXNHLF10G",
+]
+
 
 @dataclass(frozen=True)
 class MarketRow:
@@ -472,10 +492,18 @@ def looks_season_long(series_ticker: str) -> bool:
             "OT",
             "2PT",
             "SAF",
+            "1P",
+            "2P",
+            "3P",
+            "F10G",
+            "BTTS",
+            "GOAL",
         )
     )
     if gameish:
         return False
+    if "SERIES" in s or s in {"KXNHL", "KXNHLNEXTGM", "KXNHLNEXTTEAM"}:
+        return True
     return any(h in s for h in SEASON_LONG_HINTS)
 def _drain_http_error(exc: urllib.error.HTTPError) -> None:
     """Consume/detach the HTTPError body so 3.14 GC close() is not a double-close."""
@@ -760,6 +788,9 @@ def build_candidate_series(
             add(s)
     elif league_prefix == "KXNCAAF":
         for s in NCAAF_PRIORITY_SERIES:
+            add(s)
+    elif league_prefix == "KXNHL":
+        for s in NHL_PRIORITY_SERIES:
             add(s)
 
     if scan_all_series:

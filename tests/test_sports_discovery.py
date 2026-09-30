@@ -48,6 +48,31 @@ class TestDiscovery(unittest.TestCase):
         self.assertFalse(looks_season_long("KXNCAAFSPREAD"))
         self.assertTrue(looks_season_long("KXNCAAFPLAYOFF"))
 
+    def test_nhl_game_scoped_not_moneyline_only(self) -> None:
+        prefix = league_prefix_from_series("KXNHLGAME")
+        self.assertEqual(prefix, "KXNHL")
+        cands = build_candidate_series(
+            "https://unused.example",
+            league_prefix=prefix,
+            seed_series="KXNHLGAME",
+            explicit_series=None,
+            include_season_long=False,
+            scan_all_series=False,
+        )
+        self.assertIn("KXNHLGAME", cands)
+        self.assertIn("KXNHLSPREAD", cands)
+        self.assertIn("KXNHL1P", cands)
+        self.assertIn("KXNHL3PTOTAL", cands)
+        self.assertIn("KXNHLOT", cands)
+        self.assertIn("KXNHLF10G", cands)
+        self.assertNotIn("KXNHLWINS", cands)
+        self.assertFalse(looks_season_long("KXNHL1P"))
+        self.assertFalse(looks_season_long("KXNHLOT"))
+        self.assertFalse(looks_season_long("KXNHLF10G"))
+        self.assertTrue(looks_season_long("KXNHLWINS"))
+        self.assertTrue(looks_season_long("KXNHLSERIES"))
+        self.assertTrue(looks_season_long("KXNHLMVP"))
+
 
 if __name__ == "__main__":
     unittest.main()
