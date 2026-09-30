@@ -2350,24 +2350,52 @@ def run_watch(
     return 0
 
 
+def series_hit_counts(rows: list[MarketRow]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        series = str(getattr(row, "series_ticker", "") or "").upper()
+        if not series:
+            continue
+        counts[series] = counts.get(series, 0) + 1
+    return counts
+
+
+def as_hit_counts(hits: Any, rows: list[MarketRow] | None = None) -> dict[str, int]:
+    """Live discovery returns {series: n}; --use-cache used to pass a name list."""
+    if isinstance(hits, dict):
+        out: dict[str, int] = {}
+        for key, val in hits.items():
+            try:
+                out[str(key)] = int(val)
+            except (TypeError, ValueError):
+                out[str(key)] = 1
+        return out
+    if rows:
+        return series_hit_counts(rows)
+    if isinstance(hits, (list, tuple, set)):
+        return {str(name): 1 for name in hits if str(name)}
+    return {}
+
+
 def print_discovery_text(
     *,
     seed_series: str,
     game_code: str,
     rows: list[MarketRow],
-    hits: dict[str, int],
+    hits: Any,
     errors: list[str],
     elapsed: float,
 ) -> None:
+    counts = as_hit_counts(hits, rows)
     print(f"Game: {seed_series}-{game_code}")
     print(
-        f"Markets: {len(rows)}  series_hits: {len(hits)}  "
+        f"Markets: {len(rows)}  series_hits: {len(counts)}  "
         f"errors: {len(errors)}  elapsed: {elapsed:.1f}s"
     )
     print("")
-    if hits:
+    if counts:
         print("Coverage by series:")
-        for series, n in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0])):
+        for series, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
             print(f"  {series:<24} {n:4d}")
         print("")
     print(f"{'TICKER':<48}  {'STATUS':<8}  {'SERIES':<18}  TITLE")
@@ -5333,7 +5361,7 @@ def main(argv: list[str] | None = None) -> int:
             row = market_row_from_raw(rec)
             if row is not None:
                 rows.append(row)
-        hits = sorted({r.series_ticker for r in rows})
+        hits = series_hit_counts(rows)
         loaded_cache = True
         eprint(f"loaded {len(rows)} markets from cache {cache_path}")
     elif use_cache:
