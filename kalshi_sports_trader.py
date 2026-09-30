@@ -4451,7 +4451,12 @@ def run_college_prompt(
         args._color = True
     else:
         args._color = bool(sys.stdout.isatty())
-    banner = load_banner(getattr(args, "banner", None))
+    banner_name = getattr(args, "banner", None)
+    if (not banner_name or str(banner_name) == "default") and (
+        str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
+    ):
+        banner_name = "hockey"
+    banner = load_banner(banner_name)
     if banner:
         print(banner)
     print(
@@ -5032,8 +5037,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--banner",
         default="default",
         help=(
-            "NCAAF prompt ASCII banner stem under sports_engine/banners/ "
-            "(default, football, heisman). Edit or replace default.txt to swap."
+            "Prompt ASCII banner stem under sports_engine/banners/ "
+            "(default, football, heisman, hockey). NHL defaults to hockey."
         ),
     )
     p.add_argument(

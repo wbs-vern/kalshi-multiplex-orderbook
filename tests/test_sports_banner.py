@@ -19,6 +19,13 @@ class TestBanner(unittest.TestCase):
         self.assertIn("KALSHI SPORTS TRADER", text)
         self.assertNotEqual(text, load_banner("football"))
 
+    def test_hockey_is_a_stick(self) -> None:
+        text = load_banner("hockey")
+        self.assertIn("KALSHI SPORTS TRADER", text)
+        self.assertIn("/", text)
+        self.assertIn("_" * 5, text)
+        self.assertNotEqual(text, load_banner())
+
 
 if __name__ == "__main__":
     unittest.main()
