@@ -43,6 +43,7 @@ Auth for --watch / --browse WS books (env vars or config files):
 from __future__ import annotations
 
 import argparse
+import http.client
 import uuid
 import json
 import os
@@ -64,6 +65,59 @@ from typing import Any, Iterable
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
+from sports_engine.banner import load_banner
+from sports_engine.game_save import (
+    export_session,
+    import_session,
+    list_saves,
+    load_save,
+    write_save,
+)
+from sports_engine.term_color import color_order_echo, paint
+from sports_engine.browse import (
+    arm_extra_draft,
+    arm_fg_draft,
+    arm_ncaaf_fg_draft,
+    arm_ncaaf_td_draft,
+    arm_nhl_goal_draft,
+    arm_nhl_ot_draft,
+    arm_nhl_pend_draft,
+    arm_safety_draft,
+    arm_qend_draft,
+    apply_nhl_goal_draft,
+    apply_nhl_ot_draft,
+    apply_nhl_pend_draft,
+    nhl_period_label,
+    arm_td_draft,
+    apply_extra_draft,
+    apply_extra_miss,
+    apply_fg_draft,
+    apply_qend_draft,
+    apply_safety_draft,
+    apply_td_draft,
+    catalog_player_names,
+    ingest_quarter_end,
+    ingest_score,
+    make_browse_session,
+    parse_time_line,
+)
+from sports_engine.catalog import (
+    is_college_rows,
+    is_nhl_rows,
+    resolve_game_team,
+    row_series,
+    tab_complete_team,
+    unique_player_rows,
+)
+from sports_engine.key_script import parse_key_script
+from sports_engine.market_cache import (
+    clear_market_cache,
+    default_cache_path,
+    load_market_cache,
+    save_market_cache,
+)
+from sports_engine.play_protocol import parse_play_query, tab_complete_player
+
 PROD_REST_HOST = "https://api.elections.kalshi.com/trade-api/v2"
 PROD_WS_URL = "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
 DEMO_REST_HOST = "https://external-api.demo.kalshi.co/trade-api/v2"
@@ -84,6 +138,7 @@ DEFAULT_PRIVATE_KEY_FILE = "grimm.txt"
 DEFAULT_REST_HOST = PROD_REST_HOST
 DEFAULT_WS_URL = PROD_WS_URL
 USER_AGENT = "kalshi-sports-trader/0.4"
+BRUTE_FORCE_CENTS = 97
 
 SEASON_LONG_HINTS = (
     "WINS",
@@ -163,6 +218,65 @@ NFL_PRIORITY_SERIES = [
     "KXNFLLONGRSH",
     "KXNFLBOTH",
     "KXNFLFFPTS",
+]
+
+# College game-scoped series. Without this, KXNCAAFGAME is moneyline-only.
+NCAAF_PRIORITY_SERIES = [
+    "KXNCAAFGAME",
+    "KXNCAAFSPREAD",
+    "KXNCAAFTOTAL",
+    "KXNCAAFTEAMTOTAL",
+    "KXNCAAF1H",
+    "KXNCAAF1HSPREAD",
+    "KXNCAAF1HTOTAL",
+    "KXNCAAF1HTEAMTOTAL",
+    "KXNCAAF1HFT",
+    "KXNCAAF2H",
+    "KXNCAAF2HSPREAD",
+    "KXNCAAF2HTOTAL",
+    "KXNCAAF1Q",
+    "KXNCAAF1QSPREAD",
+    "KXNCAAF1QTOTAL",
+    "KXNCAAF2Q",
+    "KXNCAAF2QSPREAD",
+    "KXNCAAF2QTOTAL",
+    "KXNCAAF3Q",
+    "KXNCAAF3QSPREAD",
+    "KXNCAAF3QTOTAL",
+    "KXNCAAF4Q",
+    "KXNCAAF4QSPREAD",
+    "KXNCAAF4QTOTAL",
+    "KXNCAAFFIRSTTDTEAM",
+    "KXNCAAFDSTTD",
+    "KXNCAAFTEAMRECTD",
+    "KXNCAAFTEAMRECYDS",
+    "KXNCAAFTEAMFG",
+    "KXNCAAFTEAMTD",
+    "KXNCAAFTEAMYDS",
+    "KXNCAAFTOTALFG",
+    "KXNCAAFTOTALTD",
+    "KXNCAAF2PT",
+    "KXNCAAFOT",
+]
+
+# NHL game-scoped series proven on KXNHLGAME-26OCT01FLASJ (HTTP 200).
+# Player goal/saves series 404 on that event — do not invent them here.
+NHL_PRIORITY_SERIES = [
+    "KXNHLGAME",
+    "KXNHLSPREAD",
+    "KXNHLTOTAL",
+    "KXNHLTEAMTOTAL",
+    "KXNHL1P",
+    "KXNHL1PSPREAD",
+    "KXNHL1PTOTAL",
+    "KXNHL2P",
+    "KXNHL2PSPREAD",
+    "KXNHL2PTOTAL",
+    "KXNHL3P",
+    "KXNHL3PSPREAD",
+    "KXNHL3PTOTAL",
+    "KXNHLOT",
+    "KXNHLF10G",
 ]
 
 
@@ -383,11 +497,56 @@ def looks_season_long(series_ticker: str) -> bool:
             "FG",
             "SACK",
             "MARGIN",
+            "OT",
+            "2PT",
+            "SAF",
+            "1P",
+            "2P",
+            "3P",
+            "F10G",
+            "BTTS",
+            "GOAL",
         )
     )
     if gameish:
         return False
+    if "SERIES" in s or s in {"KXNHL", "KXNHLNEXTGM", "KXNHLNEXTTEAM"}:
+        return True
     return any(h in s for h in SEASON_LONG_HINTS)
+def _drain_http_error(exc: urllib.error.HTTPError) -> None:
+    """Consume/detach the HTTPError body so 3.14 GC close() is not a double-close."""
+    try:
+        exc.read()
+    except Exception:
+        pass
+    fp = getattr(exc, "fp", None)
+    if fp is not None:
+        try:
+            fp.close()
+        except Exception:
+            pass
+        try:
+            exc.fp = None
+        except Exception:
+            pass
+
+
+def _patch_http_response_close() -> None:
+    """Python 3.14 HTTPResponse.close() flushes an already-closed fp on GC."""
+    orig = http.client.HTTPResponse.close
+
+    def close(self, *args, **kwargs):  # noqa: ANN001
+        try:
+            return orig(self, *args, **kwargs)
+        except ValueError:
+            return None
+
+    http.client.HTTPResponse.close = close  # type: ignore[method-assign]
+
+
+_patch_http_response_close()
+
+
 def public_get_json(
     host: str,
     path: str,
@@ -426,6 +585,7 @@ def get_json_with_retries(
         try:
             return public_get_json(host, path, params=params, timeout=timeout)
         except urllib.error.HTTPError as exc:
+            _drain_http_error(exc)
             last_err = exc
             if exc.code == 404:
                 raise
@@ -634,9 +794,20 @@ def build_candidate_series(
     if league_prefix == "KXNFL":
         for s in NFL_PRIORITY_SERIES:
             add(s)
+    elif league_prefix == "KXNCAAF":
+        for s in NCAAF_PRIORITY_SERIES:
+            add(s)
+    elif league_prefix == "KXNHL":
+        for s in NHL_PRIORITY_SERIES:
+            add(s)
 
     if scan_all_series:
-        for s in list_series_tickers(host, league_prefix):
+        try:
+            listed = list_series_tickers(host, league_prefix)
+        except Exception as exc:  # noqa: BLE001
+            eprint(f"series catalog failed ({exc}); using priority list only")
+            listed = []
+        for s in listed:
             if not include_season_long and looks_season_long(s):
                 continue
             add(s)
@@ -726,6 +897,76 @@ def clamp_price_cents(cents: int) -> int:
     return max(1, min(99, int(cents)))
 
 
+def _echo_order(args: argparse.Namespace, line: str) -> None:
+    """Immediate stdout, like broadcast ORDER SUBMITTING / ORDER STATUS."""
+    if bool(getattr(args, "_echo_orders", False)):
+        print(color_order_echo(args, line), flush=True)
+
+
+def _first_int_field(obj: Any, keys: tuple[str, ...]) -> int | None:
+    if not isinstance(obj, dict):
+        return None
+    for key in keys:
+        if key not in obj or obj[key] is None:
+            continue
+        try:
+            return int(float(obj[key]))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _walk_maps(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        yield obj
+        for value in obj.values():
+            yield from _walk_maps(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from _walk_maps(value)
+
+
+_FILL_KEYS = (
+    "fill_count",
+    "filled_count",
+    "filled_size",
+    "filled_quantity",
+    "matched_count",
+    "executed_count",
+    "executed_quantity",
+)
+_REMAIN_KEYS = ("remaining_count", "remaining_quantity", "remaining_size")
+_INITIAL_KEYS = ("initial_count", "original_count", "count", "quantity")
+
+
+def extract_filled_count_from_submit_info(
+    submit_info: dict[str, Any], requested_count: int
+) -> tuple[int | None, str]:
+    """filled_count from a V2/legacy submit body, or None if Kalshi omitted it."""
+    response = submit_info.get("response") if isinstance(submit_info, dict) else None
+    wanted = int(requested_count)
+    for mapping in _walk_maps(response):
+        direct = _first_int_field(mapping, _FILL_KEYS)
+        if direct is not None:
+            return max(0, min(wanted, direct)), "response_fill_count"
+        remaining = _first_int_field(mapping, _REMAIN_KEYS)
+        if remaining is None:
+            continue
+        initial = _first_int_field(mapping, _INITIAL_KEYS)
+        if initial is None:
+            initial = wanted
+        filled = int(initial) - int(remaining)
+        return max(0, min(wanted, filled)), "response_remaining_count"
+    return None, "fill_count_unavailable"
+
+
+def _fill_text(submit_info: dict[str, Any], requested_count: int) -> str:
+    filled, _src = extract_filled_count_from_submit_info(submit_info, requested_count)
+    if filled is None:
+        return f" filled=?/{requested_count}"
+    return f" filled={filled}/{requested_count}"
+
+
 def fixed_contract_count(count: int | float | str) -> str:
     return f"{float(count):.2f}"
 
@@ -764,6 +1005,25 @@ def headers_to_dict(headers: Any) -> Any:
         return str(headers)
 
 
+def make_buy_no_limit_payload(
+    *,
+    ticker: str,
+    count: int,
+    no_limit_cents: int,
+    time_in_force: str = "immediate_or_cancel",
+) -> dict[str, Any]:
+    return {
+        "ticker": ticker,
+        "action": "buy",
+        "side": "no",
+        "count": int(count),
+        "type": "limit",
+        "client_order_id": str(uuid.uuid4()),
+        "no_price": clamp_price_cents(no_limit_cents),
+        "time_in_force": time_in_force,
+    }
+
+
 def make_buy_yes_limit_payload(
     *,
     ticker: str,
@@ -780,6 +1040,25 @@ def make_buy_yes_limit_payload(
         "type": "limit",
         "client_order_id": str(uuid.uuid4()),
         "yes_price": clamp_price_cents(yes_limit_cents),
+        "time_in_force": time_in_force,
+    }
+
+
+def make_sell_no_limit_payload(
+    *,
+    ticker: str,
+    count: int,
+    no_limit_cents: int,
+    time_in_force: str = "immediate_or_cancel",
+) -> dict[str, Any]:
+    return {
+        "ticker": ticker,
+        "action": "sell",
+        "side": "no",
+        "count": int(count),
+        "type": "limit",
+        "client_order_id": str(uuid.uuid4()),
+        "no_price": clamp_price_cents(no_limit_cents),
         "time_in_force": time_in_force,
     }
 
@@ -810,26 +1089,42 @@ def make_event_order_v2_payload(legacy_payload: dict[str, Any]) -> dict[str, Any
         raise ValueError("sports trader currently supports limit orders only")
     action = str(legacy_payload.get("action") or "").lower()
     side = str(legacy_payload.get("side") or "").lower()
-    if side != "yes" or action not in {"buy", "sell"}:
+    if action not in {"buy", "sell"} or side not in {"yes", "no"}:
         raise ValueError(f"unsupported order shape action={action!r} side={side!r}")
-    yes_price = legacy_payload.get("yes_price")
-    if yes_price is None:
-        raise ValueError(f"{action.upper()} YES limit order missing yes_price")
     tif = legacy_payload.get("time_in_force") or "immediate_or_cancel"
     if tif == "GTT":
         tif = "good_till_canceled"
-    # V2 YES book: BUY YES = bid, SELL YES = ask (reduce_only).
+    if action == "buy" and side == "yes":
+        price = legacy_payload.get("yes_price")
+        if price is None:
+            raise ValueError("BUY YES limit order missing yes_price")
+        v2_side, v2_price, reduce = "bid", int(price), False
+    elif action == "buy" and side == "no":
+        price = legacy_payload.get("no_price")
+        if price is None:
+            raise ValueError("BUY NO limit order missing no_price")
+        v2_side, v2_price, reduce = "ask", 100 - int(price), False
+    elif action == "sell" and side == "yes":
+        price = legacy_payload.get("yes_price")
+        if price is None:
+            raise ValueError("SELL YES limit order missing yes_price")
+        v2_side, v2_price, reduce = "ask", int(price), True
+    else:
+        price = legacy_payload.get("no_price")
+        if price is None:
+            raise ValueError("SELL NO limit order missing no_price")
+        v2_side, v2_price, reduce = "bid", 100 - int(price), True
     return {
         "ticker": legacy_payload["ticker"],
         "client_order_id": legacy_payload.get("client_order_id") or str(uuid.uuid4()),
-        "side": "bid" if action == "buy" else "ask",
+        "side": v2_side,
         "count": fixed_contract_count(legacy_payload["count"]),
-        "price": fixed_dollar_price_from_cents(yes_price),
+        "price": fixed_dollar_price_from_cents(v2_price),
         "time_in_force": tif,
         "self_trade_prevention_type": "taker_at_cross",
         "post_only": False,
         "cancel_order_on_pause": False,
-        "reduce_only": action == "sell",
+        "reduce_only": reduce,
     }
 
 
@@ -914,21 +1209,23 @@ def buy_yes_for_market(
     if count <= 0:
         return False, "ORDER ERROR: --count-yes must be positive"
 
-    # Ensure auth is resolved for both dry-run metadata and live submit.
-    try:
-        resolve_auth_settings(args, required=True)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"ORDER ERROR auth: {exc}"
-
+    brute = bool(getattr(args, "brute_force", False))
+    if args.live or not brute:
+        try:
+            resolve_auth_settings(args, required=True)
+        except Exception as extra:  # noqa: BLE001
+            return False, f"ORDER ERROR auth: {extra}"
     ask = quote.yes_ask if quote is not None else None
-    if ask is None:
-        return False, (
-            f"ORDER BLOCKED {row.ticker}: no YES ask yet "
-            "(wait for book / ensure market is on-screen)"
-        )
-
     slip = int(getattr(args, "slippage_cents", 1) or 0)
-    limit_cents = clamp_price_cents(int(ask) + slip)
+    if brute:
+        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
+    else:
+        if ask is None:
+            return False, (
+                f"ORDER BLOCKED {row.ticker}: no YES ask yet "
+                "(wait for book / ensure market is on-screen)"
+            )
+        limit_cents = clamp_price_cents(int(ask) + slip)
     legacy = make_buy_yes_limit_payload(
         ticker=row.ticker,
         count=count,
@@ -941,11 +1238,17 @@ def buy_yes_for_market(
         return False, f"ORDER ERROR payload: {exc}"
 
     mode = "LIVE" if args.live else "DRY-RUN"
-    summary = (
-        f"{mode} BUY YES {row.ticker} count={count} "
-        f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)} "
-        f"slip=+{slip}c tif={legacy['time_in_force']}"
-    )
+    if brute:
+        summary = (
+            f"{mode} BUY YES {row.ticker} count={count} "
+            f"brute-force limit={fmt_cents(limit_cents)} tif={legacy['time_in_force']}"
+        )
+    else:
+        summary = (
+            f"{mode} BUY YES {row.ticker} count={count} "
+            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)} "
+            f"slip=+{slip}c tif={legacy['time_in_force']}"
+        )
 
     # Memory-only during submit (no disk I/O, no stderr spam that breaks TUI).
     detail = f"payload_v2={json.dumps(v2, sort_keys=True)}"
@@ -958,6 +1261,7 @@ def buy_yes_for_market(
         live=bool(args.live),
         ok=None if args.live else True,
     )
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
 
     if not args.live:
         SESSION_BETS.record_buy(
@@ -969,7 +1273,9 @@ def buy_yes_for_market(
             dry_run=True,
             note=summary,
         )
-        return True, summary + " (not submitted; memory-log)"
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
 
     try:
         info = signed_json_request(
@@ -990,19 +1296,21 @@ def buy_yes_for_market(
             live=True,
             ok=False,
         )
+        _echo_order(args, f"ORDER STATUS: {fail}")
         return False, fail
 
     http_status = info.get("http_status")
     resp = info.get("response")
     resp_s = json.dumps(resp, default=str)[:800]
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
     if ok:
         msg = (
-            f"LIVE OK BUY YES {row.ticker} count={count} "
-            f"limit={fmt_cents(limit_cents)} http={http_status}"
+            f"LIVE SENT HTTP={http_status} BUY YES {row.ticker} count={count} "
+            f"limit={fmt_cents(limit_cents)}{fill}"
         )
     else:
-        msg = f"LIVE REJECT BUY YES {row.ticker} http={http_status}"
+        msg = f"LIVE REJECT BUY YES {row.ticker} http={http_status}{fill}"
     ORDER_LOG.record(
         msg,
         kind="order_response",
@@ -1013,22 +1321,132 @@ def buy_yes_for_market(
         ok=ok,
         http_status=http_status if isinstance(http_status, int) else None,
     )
-    if ok:
+    filled, _src = extract_filled_count_from_submit_info(info, count)
+    if ok and filled and filled > 0:
         SESSION_BETS.record_buy(
             ticker=row.ticker,
             title=row.title or row.yes_sub_title or "",
-            count=count,
+            count=int(filled),
             limit_cents=limit_cents,
             live=True,
             dry_run=False,
             note=msg,
         )
+    _echo_order(args, f"ORDER STATUS: {msg}")
+    return ok, msg
+
+
+def buy_no_for_market(
+    *,
+    args: argparse.Namespace,
+    row: "MarketRow",
+    quote: "QuoteSnap | None",
+) -> tuple[bool, str]:
+    """BUY NO. Dry-run unless --live. Prices from NO ask + slippage."""
+    count = effective_count_yes(args)
+    if count <= 0:
+        return False, "ORDER ERROR: --count-yes must be positive"
+    brute = bool(getattr(args, "brute_force", False))
+    if args.live or not brute:
+        try:
+            resolve_auth_settings(args, required=True)
+        except Exception as extra:  # noqa: BLE001
+            return False, f"ORDER ERROR auth: {extra}"
+    ask = quote.no_ask if quote is not None else None
+    slip = int(getattr(args, "slippage_cents", 1) or 0)
+    if brute:
+        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
+    else:
+        if ask is None:
+            return False, f"ORDER BLOCKED {row.ticker}: no NO ask yet"
+        limit_cents = clamp_price_cents(int(ask) + slip)
+    legacy = make_buy_no_limit_payload(
+        ticker=row.ticker,
+        count=count,
+        no_limit_cents=limit_cents,
+        time_in_force=str(getattr(args, "time_in_force", "immediate_or_cancel")),
+    )
+    try:
+        v2 = make_event_order_v2_payload(legacy)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"ORDER ERROR payload: {exc}"
+    mode = "LIVE" if args.live else "DRY-RUN"
+    if brute:
+        summary = (
+            f"{mode} BUY NO {row.ticker} count={count} "
+            f"brute-force limit={fmt_cents(limit_cents)}"
+        )
+    else:
+        summary = (
+            f"{mode} BUY NO {row.ticker} count={count} "
+            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}"
+        )
+    ORDER_LOG.record(
+        summary,
+        kind="order_built",
+        detail=f"payload_v2={json.dumps(v2, sort_keys=True)}",
+        ticker=row.ticker,
+        mode=mode,
+        live=bool(args.live),
+        ok=None if args.live else True,
+    )
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
+    if not args.live:
+        SESSION_BETS.record_buy(
+            ticker=row.ticker,
+            title=row.title or row.yes_sub_title or "",
+            count=count,
+            limit_cents=limit_cents,
+            live=False,
+            dry_run=True,
+            note=summary,
+            side="no",
+        )
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
+    try:
+        info = signed_json_request(
+            args,
+            method="POST",
+            path="/trade-api/v2/portfolio/events/orders",
+            body=v2,
+            timeout=float(getattr(args, "order_submit_timeout", 10.0)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        fail = f"ORDER FAIL {row.ticker}: {exc}"
+        ORDER_LOG.record(fail, kind="order_error", detail=str(exc), ticker=row.ticker, mode=mode, live=True, ok=False)
+        _echo_order(args, f"ORDER STATUS: {fail}")
+        return False, fail
+    http_status = info.get("http_status")
+    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
+    msg = (
+        f"LIVE SENT HTTP={http_status} BUY NO {row.ticker} count={count} "
+        f"limit={fmt_cents(limit_cents)}{fill}"
+        if ok
+        else f"LIVE REJECT BUY NO {row.ticker} http={http_status}{fill}"
+    )
+    ORDER_LOG.record(msg, kind="order_response", ticker=row.ticker, mode=mode, live=True, ok=ok)
+    filled, _src = extract_filled_count_from_submit_info(info, count)
+    if ok and filled and filled > 0:
+        SESSION_BETS.record_buy(
+            ticker=row.ticker,
+            title=row.title or row.yes_sub_title or "",
+            count=int(filled),
+            limit_cents=limit_cents,
+            live=True,
+            dry_run=False,
+            note=msg,
+            side="no",
+        )
+    _echo_order(args, f"ORDER STATUS: {msg}")
     return ok, msg
 
 
 @dataclass
 class SessionBet:
-    """One session-tracked BUY YES that went through (live or dry-run)."""
+    """One session-tracked BUY that went through (live or dry-run)."""
 
     ticker: str
     title: str
@@ -1039,6 +1457,7 @@ class SessionBet:
     dry_run: bool
     note: str = ""
     sold_count: int = 0
+    side: str = "yes"
 
     @property
     def remaining(self) -> int:
@@ -1051,7 +1470,10 @@ class SessionBetBook:
     def __init__(self) -> None:
         self.bets: list[SessionBet] = []
         self.exchange_positions: dict[str, int] = {}  # ticker -> net YES contracts
+        self.exchange_position_details: dict[str, dict[str, Any]] = {}
+        self.exchange_orders: list[dict[str, Any]] = []
         self.positions_error: str = ""
+        self.orders_error: str = ""
         self.positions_ts: float = 0.0
 
     def record_buy(
@@ -1064,6 +1486,7 @@ class SessionBetBook:
         live: bool,
         dry_run: bool,
         note: str = "",
+        side: str = "yes",
     ) -> SessionBet:
         bet = SessionBet(
             ticker=ticker,
@@ -1074,16 +1497,20 @@ class SessionBetBook:
             live=bool(live),
             dry_run=bool(dry_run),
             note=note or "",
+            side=str(side or "yes").lower(),
         )
         self.bets.append(bet)
         return bet
 
-    def mark_sold(self, ticker: str, count: int) -> None:
+    def mark_sold(self, ticker: str, count: int, side: str | None = None) -> None:
         left = int(count)
+        want = str(side or "").lower() or None
         if left <= 0:
             return
         for bet in reversed(self.bets):
-            if bet.ticker != ticker or bet.remaining <= 0:
+            if bet.ticker.upper() != str(ticker).upper() or bet.remaining <= 0:
+                continue
+            if want and str(bet.side or "yes").lower() != want:
                 continue
             take = min(bet.remaining, left)
             bet.sold_count += take
@@ -1108,12 +1535,26 @@ class SessionBetBook:
                     cur[0] = bet.title
         return [(t, v[0], int(v[1]), bool(v[2])) for t, v in sorted(agg.items())]
 
-    def set_exchange_positions(self, positions: dict[str, int]) -> None:
+    def set_exchange_positions(
+        self,
+        positions: dict[str, int],
+        details: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         self.exchange_positions = {
             str(k).upper(): int(v) for k, v in positions.items() if int(v) != 0
         }
+        if details is None:
+            self.exchange_position_details = {}
+        else:
+            self.exchange_position_details = {
+                str(k).upper(): dict(v) for k, v in details.items() if k
+            }
         self.positions_ts = time.time()
         self.positions_error = ""
+
+    def set_exchange_orders(self, orders: list[dict[str, Any]]) -> None:
+        self.exchange_orders = list(orders)
+        self.orders_error = ""
 
 
 SESSION_BETS = SessionBetBook()
@@ -1128,13 +1569,123 @@ def _parse_position_contracts(value: Any) -> int | None:
         return None
 
 
-def fetch_yes_positions(
+def _parse_dollars(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(str(value).replace("$", "").replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_market_position(raw: dict[str, Any]) -> dict[str, Any] | None:
+    ticker = str(raw.get("ticker") or "").upper()
+    if not ticker:
+        return None
+    pos = _parse_position_contracts(raw.get("position_fp"))
+    if pos is None:
+        pos = _parse_position_contracts(raw.get("position"))
+    if pos is None or pos == 0:
+        return None
+    paid = _parse_dollars(raw.get("market_exposure_dollars"))
+    if paid is None:
+        paid = _parse_dollars(raw.get("total_traded_dollars"))
+    qty = abs(int(pos))
+    avg_cents = None
+    if paid is not None and qty > 0:
+        avg_cents = int(round(float(paid) / qty * 100.0))
+    return {
+        "ticker": ticker,
+        "net": int(pos),
+        "qty": qty,
+        "side": "YES" if int(pos) > 0 else "NO",
+        "paid_dollars": paid,
+        "avg_cents": avg_cents,
+        "fees_dollars": _parse_dollars(raw.get("fees_paid_dollars")),
+        "realized_pnl": _parse_dollars(raw.get("realized_pnl_dollars")),
+    }
+
+
+def format_position_money(
+    item: dict[str, Any], quote: "QuoteSnap | None"
+) -> str:
+    qty = int(item.get("qty") or 0)
+    side = str(item.get("side") or "YES").upper()
+    paid = item.get("paid_dollars")
+    avg = item.get("avg_cents")
+    if isinstance(avg, int):
+        paid_s = f"paid {avg}c"
+        if isinstance(paid, (int, float)):
+            paid_s += f" (${float(paid):.2f})"
+    elif isinstance(paid, (int, float)):
+        paid_s = f"paid ${float(paid):.2f}"
+    else:
+        paid_s = "paid ?"
+    bid = None
+    if quote is not None:
+        bid = quote.yes_bid if side == "YES" else quote.no_bid
+    now_dollars = None
+    if bid is not None and qty > 0:
+        now_dollars = qty * int(bid) / 100.0
+        now_s = f"now {int(bid)}c (${now_dollars:.2f})"
+    else:
+        now_s = "now ?"
+    pnl_s = ""
+    if isinstance(paid, (int, float)) and now_dollars is not None:
+        pnl = float(now_dollars) - float(paid)
+        sign = "+" if pnl >= 0 else "-"
+        pnl_s = f"P/L {sign}${abs(pnl):.2f}"
+    extra = f"  {pnl_s}" if pnl_s else ""
+    return f"{paid_s}  {now_s}{extra}"
+
+
+def format_position_money_colored(
+    item: dict[str, Any], quote: "QuoteSnap | None", args: argparse.Namespace | None
+) -> str:
+    qty = int(item.get("qty") or 0)
+    side = str(item.get("side") or "YES").upper()
+    paid = item.get("paid_dollars")
+    avg = item.get("avg_cents")
+    if isinstance(avg, int):
+        paid_s = f"paid {avg}c"
+        if isinstance(paid, (int, float)):
+            paid_s += f" (${float(paid):.2f})"
+    elif isinstance(paid, (int, float)):
+        paid_s = f"paid ${float(paid):.2f}"
+    else:
+        paid_s = "paid ?"
+    bid = None
+    if quote is not None:
+        bid = quote.yes_bid if side == "YES" else quote.no_bid
+    now_dollars = None
+    if bid is not None and qty > 0:
+        now_dollars = qty * int(bid) / 100.0
+        now_s = f"now {int(bid)}c (${now_dollars:.2f})"
+    else:
+        now_s = "now ?"
+    pnl_s = ""
+    pnl_role = "muted"
+    if isinstance(paid, (int, float)) and now_dollars is not None:
+        pnl = float(now_dollars) - float(paid)
+        pnl_role = "profit" if pnl >= 0 else "loss"
+        sign = "+" if pnl >= 0 else "-"
+        pnl_s = f"P/L {sign}${abs(pnl):.2f}"
+    bits = [
+        paint(args, "paid", paid_s),
+        paint(args, "muted", now_s),
+    ]
+    if pnl_s:
+        bits.append(paint(args, pnl_role, pnl_s))
+    return "  ".join(bits)
+
+
+def fetch_market_positions(
     args: argparse.Namespace,
     *,
     tickers: Iterable[str] | None = None,
     timeout: float | None = None,
-) -> dict[str, int]:
-    """Fetch net YES positions (positive = long YES). Filter to tickers when given."""
+) -> dict[str, dict[str, Any]]:
+    """Fetch non-zero market positions with cost basis."""
     resolve_auth_settings(args, required=True)
     known = {str(t).upper() for t in (tickers or []) if t}
     params: dict[str, Any] = {"limit": 200, "count_filter": "position"}
@@ -1149,23 +1700,113 @@ def fetch_yes_positions(
     rows = response.get("market_positions") if isinstance(response, dict) else None
     if not isinstance(rows, list):
         raise RuntimeError(f"Unexpected /portfolio/positions response: {response!r}")
-
-    out: dict[str, int] = {}
+    details: dict[str, dict[str, Any]] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
-        ticker = str(row.get("ticker") or "").upper()
-        if not ticker:
+        parsed = parse_market_position(row)
+        if parsed is None:
             continue
+        ticker = str(parsed["ticker"])
         if known and ticker not in known:
             continue
-        pos = _parse_position_contracts(row.get("position_fp"))
-        if pos is None:
-            pos = _parse_position_contracts(row.get("position"))
-        if pos is None or pos == 0:
-            continue
-        out[ticker] = pos
+        details[ticker] = parsed
+    return details
+
+
+def fetch_yes_positions(
+    args: argparse.Namespace,
+    *,
+    tickers: Iterable[str] | None = None,
+    timeout: float | None = None,
+) -> dict[str, int]:
+    """Fetch net YES positions (positive = long YES). Filter to tickers when given."""
+    details = fetch_market_positions(args, tickers=tickers, timeout=timeout)
+    return {t: int(d["net"]) for t, d in details.items()}
+
+
+def parse_resting_order(raw: dict[str, Any]) -> dict[str, Any] | None:
+    ticker = str(raw.get("ticker") or "").upper()
+    if not ticker:
+        return None
+    remaining = _parse_position_contracts(raw.get("remaining_count_fp"))
+    if remaining is None:
+        remaining = _first_int_field(raw, _REMAIN_KEYS)
+    filled = _parse_position_contracts(raw.get("fill_count_fp"))
+    if filled is None:
+        filled = _first_int_field(raw, _FILL_KEYS)
+    initial = _parse_position_contracts(raw.get("initial_count_fp"))
+    if initial is None:
+        initial = _first_int_field(raw, _INITIAL_KEYS)
+    side_raw = str(raw.get("side") or raw.get("outcome_side") or "yes").lower()
+    if side_raw in {"no", "ask"}:
+        side = "NO"
+    else:
+        side = "YES"
+    return {
+        "ticker": ticker,
+        "side": side,
+        "qty": int(remaining or 0),
+        "filled": int(filled or 0),
+        "initial": int(initial or remaining or 0),
+        "status": str(raw.get("status") or "resting"),
+        "order_id": str(raw.get("order_id") or ""),
+        "source": "resting",
+        "sellable": False,
+        "title": "",
+    }
+
+
+def fetch_resting_orders(
+    args: argparse.Namespace,
+    *,
+    game_code: str,
+    timeout: float | None = None,
+) -> list[dict[str, Any]]:
+    resolve_auth_settings(args, required=True)
+    game = str(game_code or "").upper()
+    out: list[dict[str, Any]] = []
+    cursor = ""
+    wait = float(timeout if timeout is not None else getattr(args, "order_submit_timeout", 10.0))
+    for _ in range(10):
+        params: dict[str, Any] = {"status": "resting", "limit": "200"}
+        if cursor:
+            params["cursor"] = cursor
+        info = signed_json_request(
+            args,
+            method="GET",
+            path="/trade-api/v2/portfolio/orders",
+            params=params,
+            timeout=wait,
+        )
+        response = info.get("response") if isinstance(info, dict) else None
+        rows = response.get("orders") if isinstance(response, dict) else None
+        if not isinstance(rows, list):
+            raise RuntimeError(f"Unexpected /portfolio/orders response: {response!r}")
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            parsed = parse_resting_order(raw)
+            if parsed is None or int(parsed.get("qty") or 0) <= 0:
+                continue
+            if game and game not in parsed["ticker"]:
+                continue
+            out.append(parsed)
+        cursor = str((response or {}).get("cursor") or "")
+        if not cursor:
+            break
     return out
+
+
+def refresh_live_portfolio(state: "BrowserState") -> str:
+    pos_msg = refresh_exchange_positions(state)
+    try:
+        orders = fetch_resting_orders(state.args, game_code=state.game_code)
+        SESSION_BETS.set_exchange_orders(orders)
+        return f"{pos_msg} · resting {len(orders)}"
+    except Exception as exc:  # noqa: BLE001
+        SESSION_BETS.orders_error = str(exc)
+        return f"{pos_msg} · orders refresh failed: {exc}"
 
 
 def refresh_exchange_positions(state: "BrowserState") -> str:
@@ -1178,17 +1819,17 @@ def refresh_exchange_positions(state: "BrowserState") -> str:
     known = {r.ticker.upper() for r in state.rows}
     known.update(b.ticker.upper() for b in SESSION_BETS.bets)
     try:
-        # Fetch all non-zero positions, then keep those related to this game/session.
-        all_pos = fetch_yes_positions(state.args, tickers=None)
-        filtered = {
-            t: n
-            for t, n in all_pos.items()
-            if t in known or any(t.endswith(state.game_code.upper()) for _ in [0])
-        }
-        # Prefer game-code suffix match so we catch props even if series list incomplete.
+        all_details = fetch_market_positions(state.args, tickers=None)
         game = state.game_code.upper()
-        filtered = {t: n for t, n in all_pos.items() if game in t or t in known}
-        SESSION_BETS.set_exchange_positions(filtered)
+        filtered = {
+            t: d
+            for t, d in all_details.items()
+            if game in t or t in known
+        }
+        SESSION_BETS.set_exchange_positions(
+            {t: int(d["net"]) for t, d in filtered.items()},
+            details=filtered,
+        )
         return f"positions refreshed: {len(filtered)} open (YES net)"
     except Exception as exc:  # noqa: BLE001
         SESSION_BETS.positions_error = str(exc)
@@ -1210,6 +1851,7 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
             continue
         side = "YES" if net > 0 else "NO"
         qty = abs(int(net))
+        detail = SESSION_BETS.exchange_position_details.get(ticker, {})
         items.append(
             {
                 "ticker": ticker,
@@ -1219,9 +1861,15 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
                 "source": "exchange",
                 "sellable": net > 0,  # sports UI sells YES longs for now
                 "net": int(net),
+                "paid_dollars": detail.get("paid_dollars"),
+                "avg_cents": detail.get("avg_cents"),
             }
         )
         seen.add(ticker)
+
+    live = bool(getattr(state.args, "live", False))
+    if live:
+        return items
 
     # Session dry-run / pending exposure not yet on exchange.
     for ticker, title, rem, any_live in SESSION_BETS.open_session_rows():
@@ -1234,7 +1882,14 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
                 "ticker": t,
                 "title": title or title_by.get(t, ""),
                 "qty": int(rem),
-                "side": "YES",
+                "side": next(
+                    (
+                        str(b.side or "yes").upper()
+                        for b in SESSION_BETS.bets
+                        if b.ticker.upper() == t and b.remaining > 0
+                    ),
+                    "YES",
+                ),
                 "source": "session-live" if any_live else "session-dry",
                 "sellable": True,
                 "net": int(rem),
@@ -1301,10 +1956,13 @@ def sell_yes_for_position(
         live=bool(args.live),
         ok=None if args.live else True,
     )
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
 
     if not args.live:
         SESSION_BETS.mark_sold(ticker, count)
-        return True, summary + " (not submitted; memory-log)"
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
 
     try:
         info = signed_json_request(
@@ -1314,31 +1972,33 @@ def sell_yes_for_position(
             body=v2,
             timeout=float(getattr(args, "order_submit_timeout", 10.0)),
         )
-    except Exception as exc:  # noqa: BLE001
-        fail = f"SELL FAIL {ticker}: {exc}"
+    except Exception as extra:  # noqa: BLE001
+        fail = f"SELL FAIL {ticker}: {extra}"
         ORDER_LOG.record(
             fail,
             kind="sell_error",
-            detail=str(exc),
+            detail=str(extra),
             ticker=ticker,
             mode=mode,
             live=True,
             ok=False,
         )
+        _echo_order(args, f"ORDER STATUS: {fail}")
         return False, fail
 
     http_status = info.get("http_status")
     resp = info.get("response")
     resp_s = json.dumps(resp, default=str)[:800]
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
     if ok:
         msg = (
-            f"LIVE OK SELL YES (EXIT x{count}) {ticker} "
-            f"limit={fmt_cents(limit_cents)} http={http_status}"
+            f"LIVE SENT HTTP={http_status} SELL YES (EXIT x{count}) {ticker} "
+            f"limit={fmt_cents(limit_cents)}{fill}"
         )
         SESSION_BETS.mark_sold(ticker, count)
     else:
-        msg = f"LIVE REJECT SELL YES {ticker} http={http_status}"
+        msg = f"LIVE REJECT SELL YES {ticker} http={http_status}{fill}"
     ORDER_LOG.record(
         msg,
         kind="sell_response",
@@ -1349,8 +2009,71 @@ def sell_yes_for_position(
         ok=ok,
         http_status=http_status if isinstance(http_status, int) else None,
     )
+    _echo_order(args, f"ORDER STATUS: {msg}")
     return ok, msg
 
+
+def sell_no_for_position(
+    *,
+    args: argparse.Namespace,
+    ticker: str,
+    title: str,
+    count: int,
+    quote: "QuoteSnap | None",
+) -> tuple[bool, str]:
+    count = int(count)
+    if count <= 0:
+        return False, "SELL ERROR: count must be positive"
+    try:
+        resolve_auth_settings(args, required=True)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"SELL ERROR auth: {exc}"
+    bid = quote.no_bid if quote is not None else None
+    if bid is None:
+        return False, f"SELL BLOCKED {ticker}: no NO bid yet"
+    slip = int(getattr(args, "slippage_cents", 1) or 0)
+    limit_cents = clamp_price_cents(int(bid) - slip)
+    legacy = make_sell_no_limit_payload(
+        ticker=ticker,
+        count=count,
+        no_limit_cents=limit_cents,
+        time_in_force=str(getattr(args, "time_in_force", "immediate_or_cancel")),
+    )
+    try:
+        v2 = make_event_order_v2_payload(legacy)
+    except Exception as extra:  # noqa: BLE001
+        return False, f"SELL ERROR payload: {extra}"
+    mode = "LIVE" if args.live else "DRY-RUN"
+    summary = f"{mode} SELL NO {ticker} count={count} bid={fmt_cents(bid)} limit={fmt_cents(limit_cents)}"
+    _echo_order(args, f"ORDER SUBMITTING: {summary}")
+    if not args.live:
+        SESSION_BETS.mark_sold(ticker, count, side="no")
+        status = summary + " (not submitted; memory-log)"
+        _echo_order(args, f"ORDER STATUS: {status}")
+        return True, status
+    try:
+        info = signed_json_request(
+            args,
+            method="POST",
+            path="/trade-api/v2/portfolio/events/orders",
+            body=v2,
+            timeout=float(getattr(args, "order_submit_timeout", 10.0)),
+        )
+    except Exception as extra:  # noqa: BLE001
+        fail = f"SELL FAIL {ticker}: {extra}"
+        _echo_order(args, f"ORDER STATUS: {fail}")
+        return False, fail
+    http_status = info.get("http_status")
+    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, count)
+    if ok:
+        SESSION_BETS.mark_sold(ticker, count, side="no")
+        msg = f"LIVE SENT HTTP={http_status} SELL NO {ticker} count={count}{fill}"
+        _echo_order(args, f"ORDER STATUS: {msg}")
+        return True, msg
+    msg = f"LIVE REJECT SELL NO {ticker} http={http_status}{fill}"
+    _echo_order(args, f"ORDER STATUS: {msg}")
+    return False, msg
 
 
 def _import_kx_auth():
@@ -1745,12 +2468,8 @@ def filter_tokens(text: str) -> list[str]:
 
 
 def row_matches_filter(row: MarketRow, filter_text: str) -> bool:
-    """Loose multi-word match: every token must appear somewhere in haystack.
-
-    Example: "patrick mahomes td" matches a market whose title/ticker contains
-    those words in any order (and with other text in between).
-    """
-    tokens = filter_tokens(filter_text)
+    """Name + kind match. Intent tokens (re/ru) are not title search."""
+    tokens = parse_play_query(filter_text).filter_tokens()
     if not tokens:
         return True
     hay = market_haystack(row)
@@ -1774,6 +2493,35 @@ class QuoteSnap:
     ready: bool = False
     seq: int | None = None
     updated_ts: float = 0.0
+
+
+class NullBookTracker:
+    """Headless tracker for --script. No websocket, no quotes."""
+
+    def __init__(self) -> None:
+        self.status = "off"
+        self.error: str | None = None
+        self.subscribed_n = 0
+        self.enabled = False
+        self.auth_label = ""
+
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        return None
+
+    def poll_status(self) -> None:
+        return None
+
+    def ensure_quotes(self, tickers: Iterable[str], *, force: bool = False) -> None:
+        return None
+
+    def quote(self, ticker: str) -> QuoteSnap | None:
+        return None
+
+    def ready_count(self) -> int:
+        return 0
 
 
 class BackgroundBookTracker:
@@ -2083,10 +2831,25 @@ SPORTS TRADER — KEYBOARD HELP (Ctrl-H)
 ======================================
 Modes (vim-style)
   NORMAL             navigate; letters are commands (default)
-  FILTER             type query; all letters/digits/space go to filter>
+  FILTER             type query; Tab completes player names
   f or /             enter FILTER mode
-  Esc / Enter        leave FILTER → NORMAL (keeps query)
-  Ctrl-U             clear filter text
+  Tab                complete player last name (wa → watson)
+  Enter              lock player; after `td` arm First TD + 1+; with a draft, confirm/send
+  `td` then Enter    arm First TD + player 1+ (no Q 6.5 yet — TD is only 6)
+  then `re`          add same-team QB 1+ pass (once; rec == re)
+  then `ru`          rush: drop QB pass
+  then `pat`         PAT good: add this-Q over 6.5
+  `fg m` then Enter  arm this game's team FG ladder (m→MIA, k→KC). Confirm Enter sends.
+  NCAAF `/ f td`     team TD: first-TD YES/NOs + Q/H overs a 6-pt score clears.
+                     `re` = receiving (2+ ladder). `d` = also D/ST. Confirm Enter sends.
+  `/ pat` `/ 2pt`    after a TD: +1 or +2 and arm newly crossed Q/H/game/team totals.
+  `/ nopat` `/ no2pt` miss: no points, close the extra-point window.
+  `/ qend`           end this quarter (no TIME mode). Winner YES, loser/tie NO,
+                     covered spreads YES, uncovered/loser spreads NO, Q totals YES/NO.
+  Enter again        send armed YES legs (dry-run unless --live) and then update score
+  `/ qend`           end this quarter: winner/tie, spreads, Q totals. Confirm Enter sends.
+  Esc                leave FILTER/TIME → NORMAL
+  Ctrl-U             clear filter + locked player
 
 NORMAL navigation
   ↑ / k / Ctrl-P     move up
@@ -2140,7 +2903,7 @@ class BrowserState:
     tracker: BackgroundBookTracker
     args: argparse.Namespace
     mode: str = "categories"  # categories | markets | detail | help | orders
-    input_mode: str = "normal"  # normal | filter
+    input_mode: str = "normal"  # normal | filter | time
     category: str = "game_lines"
     filter_text: str = ""
     cursor: int = 0
@@ -2156,16 +2919,42 @@ class BrowserState:
     sell_confirm_ticker: str = ""
     sell_confirm_qty: int = 0
     return_mode: str = "categories"  # mode to restore when leaving orders
+    session: Any = None
+    committed_player: str = ""
+    last_play_raw: str = ""
+    time_text: str = ""
+    draft: Any = None
+    script_mode: bool = False
+    script_log: list[dict[str, Any]] = field(default_factory=list)
+    rollback_offer: Any = None
+    order_echo: list[str] = field(default_factory=list)
+    confirm_report: dict[str, int] = field(default_factory=dict)
+
+    def market_available(self, row: MarketRow) -> bool:
+        if self.session is None:
+            return True
+        ticker = str(row.ticker or "").upper()
+        if ticker in self.session.sent_markets:
+            return False
+        st = self.session.state()
+        series = row_series(row)
+        if st.game_tds >= 1 and series in {"KXNFLFIRSTTD", "KXNCAAFFIRSTTDTEAM"}:
+            return False
+        return True
 
     def category_counts(self) -> dict[str, int]:
         counts = {k: 0 for k in CATEGORY_ORDER}
         for row in self.rows:
+            if not self.market_available(row):
+                continue
             counts[classify_market(row)] = counts.get(classify_market(row), 0) + 1
         return counts
 
     def filtered_rows(self) -> list[MarketRow]:
         out: list[MarketRow] = []
         for row in self.rows:
+            if not self.market_available(row):
+                continue
             if self.category != "all" and classify_market(row) != self.category:
                 continue
             if not row_matches_filter(row, self.filter_text):
@@ -2217,12 +3006,32 @@ def format_filter_line(state: BrowserState, match_count: int | None = None) -> s
     else:
         unit = "match" if match_count == 1 else "matches"
         count_bit = f"  · {match_count} {unit}"
+    q = parse_play_query(needle)
+    intent_bit = ""
+    if q.intent == "rush":
+        intent_bit = "  · RUSH"
+    elif q.intent == "receiving":
+        intent_bit = "  · REC"
+    play_bit = f"  · player {state.committed_player}" if state.committed_player else ""
+    if state.input_mode == "time":
+        return f"TIME> {state.time_text}█  · qend · gb 7 · Esc normal"
     if filtering:
-        # Block caret so typed chars are obvious; real tty cursor parks here too.
-        return f"FILTER> {needle}█{count_bit}  · Esc/Enter normal · Ctrl-U clear"
+        if state.draft is not None:
+            return (
+                f"FILTER> {needle}█{count_bit}{intent_bit}{play_bit}  "
+                f"· re QB · ru rush · Enter confirms send"
+            )
+        if state.committed_player:
+            return (
+                f"FILTER> {needle}█{count_bit}{play_bit}  "
+                f"· td Enter · re/ru · pat · fg team"
+            )
+        return (
+            f"FILTER> {needle}█{count_bit}  · Tab name · Enter lock player"
+        )
     if needle:
-        return f"filter: {needle}{count_bit}  · f filter · Ctrl-U clear · NORMAL"
-    return f"filter: (empty){count_bit}  · f filter · NORMAL"
+        return f"filter: {needle}{count_bit}{intent_bit}{play_bit}  · f filter · Ctrl-U clear · NORMAL"
+    return f"filter: (empty){count_bit}  · f filter · / qend · NORMAL"
 
 
 def enter_filter_mode(state: BrowserState, *, jump_all: bool = False) -> None:
@@ -2241,7 +3050,8 @@ def enter_filter_mode(state: BrowserState, *, jump_all: bool = False) -> None:
 
 def leave_filter_mode(state: BrowserState) -> None:
     state.input_mode = "normal"
-    state.message = ""
+    if not state.message:
+        state.message = ""
 
 
 def clear_filter(state: BrowserState) -> None:
@@ -2249,6 +3059,529 @@ def clear_filter(state: BrowserState) -> None:
     state.cursor = 0
     state.offset = 0
     state.message = ""
+    state.committed_player = ""
+    state.last_play_raw = ""
+    state.time_text = ""
+    state.draft = None
+
+
+def _play_quantity(state: BrowserState) -> int:
+    return effective_count_yes(state.args)
+
+
+def _college_mode(state: BrowserState) -> bool:
+    if str(state.seed_series or "").upper().startswith("KXNCAAF"):
+        return True
+    return is_college_rows(state.rows)
+
+
+def _nhl_mode(state: BrowserState) -> bool:
+    if str(state.seed_series or "").upper().startswith("KXNHL"):
+        return True
+    return is_nhl_rows(state.rows)
+
+
+def _sync_draft_intent(state: BrowserState) -> None:
+    """If a TD draft is open, re/ru/pat/d updates legs when those tokens change."""
+    if state.session is None or state.draft is None:
+        return
+    q = parse_play_query(state.filter_text)
+    want_intent = q.intent if q.intent is not None else state.draft.intent
+    if want_intent == state.draft.intent and q.pat == state.draft.pat:
+        return
+    if state.draft.kind == "ncaaf_td":
+        draft, _cands, msg = arm_ncaaf_td_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+            previous=state.draft,
+            intent=want_intent,
+        )
+    else:
+        draft, _cands, msg = arm_td_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+            previous=state.draft,
+            intent=want_intent,
+            include_pat=q.pat,
+        )
+    state.draft = draft
+    state.message = msg
+    _log_script_draft(state)
+
+
+def _log_script_draft(state: BrowserState) -> None:
+    if not state.script_mode or state.session is None:
+        return
+    armed = state.session.arming.armed_bets()
+    state.script_log.append(
+        {
+            "event": "draft",
+            "filter": state.filter_text,
+            "message": state.message,
+            "armed": [
+                {"ticker": b.market_id, "side": b.side.value, "quantity": b.quantity}
+                for b in armed
+            ],
+        }
+    )
+
+
+def confirm_td_draft(state: BrowserState) -> None:
+    if state.session is None or state.draft is None:
+        return
+    if state.order_busy:
+        state.message = "order already in flight"
+        return
+    draft = state.draft
+    armed = [b for b in state.session.arming.armed_bets() if b.armed_id in set(draft.armed_ids)]
+    would_send = [
+        {
+            "ticker": b.market_id,
+            "side": b.side.value,
+            "quantity": b.quantity,
+            "reason": next(
+                (c.reason for c in state.session.arming.candidates() if c.candidate_id == b.candidate_id),
+                b.trigger,
+            ),
+        }
+        for b in armed
+    ]
+    submitted: list[str] = []
+    skipped: list[str] = []
+    failed: list[str] = []
+    missed: list[str] = []
+    state.order_echo = []
+
+    def _note(line: str) -> None:
+        state.order_echo.append(line)
+        _echo_order(state.args, line)
+
+    if not state.script_mode:
+        brute = bool(getattr(state.args, "brute_force", False))
+        tickers = [b.market_id for b in armed]
+        if tickers and not brute:
+            state.tracker.ensure_quotes(tickers, force=True)
+        state.order_busy = True
+        try:
+            for bet in armed:
+                row = next((r for r in state.rows if r.ticker.upper() == bet.market_id.upper()), None)
+                if row is None:
+                    skipped.append(bet.market_id)
+                    missed.append(bet.market_id)
+                    _note(f"ORDER SKIPPED: {bet.market_id} missing ticker")
+                    continue
+                quote = state.tracker.quote(row.ticker)
+                live = bool(getattr(state.args, "live", False))
+                side = str(getattr(bet.side, "value", bet.side) or "yes").lower()
+                ask = quote.yes_ask if quote is not None else None
+                if side == "no":
+                    ask = quote.no_ask if quote is not None else None
+                if ask is None and not live and not brute:
+                    note = f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)"
+                    SESSION_BETS.record_buy(
+                        ticker=row.ticker,
+                        title=row.title or row.yes_sub_title or "",
+                        count=_play_quantity(state),
+                        limit_cents=None,
+                        live=False,
+                        dry_run=True,
+                        note=note,
+                        side=side,
+                    )
+                    _note(f"ORDER SUBMITTING: {note}")
+                    _note(f"ORDER STATUS: {note} (not submitted; memory-log)")
+                    submitted.append(row.ticker)
+                    continue
+                if side == "no":
+                    ok, status = buy_no_for_market(args=state.args, row=row, quote=quote)
+                else:
+                    ok, status = buy_yes_for_market(args=state.args, row=row, quote=quote)
+                state.order_echo.append(f"ORDER STATUS: {status}")
+                if ok:
+                    submitted.append(row.ticker)
+                else:
+                    failed.append(row.ticker)
+                    missed.append(short_label(status, 40))
+        finally:
+            state.order_busy = False
+            state.last_order_ts = time.time()
+    else:
+        submitted = [str(item.get("ticker") or "") for item in would_send]
+        state.script_log.append({"event": "confirm", "would_send": would_send})
+    pending_before = state.session.pending_extra_team
+    before_n = len(state.session.store.events())
+    state.session.mark_sent(b.market_id for b in armed)
+    if draft.kind == "fg":
+        recorded = apply_fg_draft(state.session, draft)
+    elif draft.kind == "saf":
+        recorded = apply_safety_draft(state.session, draft)
+    elif draft.kind == "extra":
+        recorded = apply_extra_draft(state.session, draft)
+    elif draft.kind == "qend":
+        recorded = apply_qend_draft(state.session, draft)
+    elif draft.kind == "nhl_goal":
+        recorded = apply_nhl_goal_draft(state.session, draft)
+    elif draft.kind == "nhl_pend":
+        recorded = apply_nhl_pend_draft(state.session, draft)
+    elif draft.kind == "nhl_ot":
+        recorded = apply_nhl_ot_draft(state.session, draft)
+    else:
+        recorded = apply_td_draft(state.session, draft)
+    state.session.record_play(
+        kind=str(draft.kind or "td"),
+        label=recorded,
+        n_events=len(state.session.store.events()) - before_n,
+        sent=would_send,
+        pending_extra_before=pending_before,
+    )
+    for armed_id in list(draft.armed_ids):
+        try:
+            state.session.arming.disarm(armed_id)
+        except KeyError:
+            pass
+    state.draft = None
+    ready_n = len(armed)
+    state.confirm_report = {
+        "ready": ready_n,
+        "submitted": len(submitted),
+        "skipped": len(skipped),
+        "failed": len(failed),
+    }
+    extra = f" · missed {len(missed)}" if missed else ""
+    state.message = (
+        f"SUBMITTED {len(submitted)} · SKIPPED {len(skipped)} · FAILED {len(failed)}"
+        f" · sent {len(submitted)}/{ready_n}{extra} · {recorded}"
+    )
+    state.filter_text = ""
+    state.committed_player = ""
+    state.cursor = 0
+    state.offset = 0
+    leave_filter_mode(state)
+
+
+def handle_filter_tab(state: BrowserState) -> None:
+    q = parse_play_query(state.filter_text)
+    if state.session is not None and (
+        q.kind in {"fg", "saf"} or (_college_mode(state) and q.kind in {None, "td", "fg", "saf"})
+    ):
+        st = state.session.state()
+        new_text, hits = tab_complete_team(state.filter_text, [st.away, st.home])
+        state.filter_text = new_text
+        state.cursor = 0
+        state.offset = 0
+        if len(hits) == 1:
+            team = resolve_game_team(hits[0], st.away, st.home) or hits[0].upper()
+            kind = q.kind or ("fg" if "fg" in state.filter_text.lower() else "")
+            if kind == "fg":
+                state.filter_text = f"fg {team.lower()} "
+                state.message = f"team {team} · Enter to arm FG"
+            elif kind == "td":
+                state.filter_text = f"{team.lower()} td "
+                state.message = f"team {team} · Enter to arm TD"
+            else:
+                state.filter_text = f"{team.lower()} "
+                state.message = f"team {team} · type td"
+            if not state.filter_text.endswith(" "):
+                state.filter_text += " "
+        elif hits:
+            state.message = "tab: " + ", ".join(hits)
+        else:
+            state.message = f"fg team? {st.away.lower()} or {st.home.lower()}"
+        if state.mode == "categories":
+            open_category(state, "all")
+        return
+    names = catalog_player_names(state.rows)
+    new_text, hits = tab_complete_player(state.filter_text, names)
+    state.filter_text = new_text
+    state.cursor = 0
+    state.offset = 0
+    if len(hits) == 1:
+        state.committed_player = hits[0]
+        if not state.filter_text.endswith(" "):
+            state.filter_text += " "
+        state.message = f"player {hits[0]} · type td then Enter"
+    elif hits:
+        state.message = "tab: " + ", ".join(hits[:8])
+    else:
+        state.message = "no name match"
+    if state.mode == "categories":
+        open_category(state, "all")
+
+
+def handle_filter_enter(state: BrowserState) -> None:
+    q = parse_play_query(state.filter_text)
+    if state.draft is not None:
+        confirm_td_draft(state)
+        return
+    if (
+        q.extra
+        and q.kind is None
+        and not q.name_tokens
+        and state.session is not None
+    ):
+        if q.extra in {"nopat", "no2pt"}:
+            if not state.session.pending_extra_team:
+                state.message = "no TD waiting for PAT/2PT"
+                return
+            pending_before = state.session.pending_extra_team
+            before_n = len(state.session.store.events())
+            state.message = apply_extra_miss(state.session, q.extra)
+            state.session.record_play(
+                kind="miss",
+                label=state.message,
+                n_events=len(state.session.store.events()) - before_n,
+                sent=[],
+                pending_extra_before=pending_before,
+            )
+            state.filter_text = ""
+            state.cursor = 0
+            leave_filter_mode(state)
+            return
+        if not state.session.pending_extra_team:
+            state.message = "no TD waiting for PAT/2PT"
+            return
+        draft, cands, msg = arm_extra_draft(
+            state.session,
+            state.rows,
+            q.extra,
+            quantity=_play_quantity(state),
+        )
+        if not cands:
+            pending_before = state.session.pending_extra_team
+            before_n = len(state.session.store.events())
+            recorded = apply_extra_draft(state.session, draft) if draft is not None else msg
+            state.session.record_play(
+                kind="extra",
+                label=recorded,
+                n_events=len(state.session.store.events()) - before_n,
+                sent=[],
+                pending_extra_before=pending_before,
+            )
+            state.message = recorded
+            state.filter_text = ""
+            state.cursor = 0
+            leave_filter_mode(state)
+            return
+        state.draft = draft
+        state.filter_text = f"{q.extra} "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "pend" and _nhl_mode(state) and state.session is not None:
+        draft, _cands, msg = arm_nhl_pend_draft(
+            state.session, state.rows, quantity=_play_quantity(state)
+        )
+        state.draft = draft
+        state.filter_text = "pend "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "ot" and _nhl_mode(state) and state.session is not None:
+        draft, _cands, msg = arm_nhl_ot_draft(
+            state.session, state.rows, quantity=_play_quantity(state)
+        )
+        if draft is None:
+            state.message = msg
+            return
+        state.draft = draft
+        state.filter_text = "ot "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "goal" and _nhl_mode(state) and state.session is not None:
+        st = state.session.state()
+        if not q.name_tokens:
+            state.message = f"goal which team? {st.away.lower()} / {st.home.lower()}"
+            return
+        team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+        if not team:
+            handle_filter_tab(state)
+            return
+        draft, _cands, msg = arm_nhl_goal_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+        )
+        state.draft = draft
+        clock = f" {q.clock}" if q.clock else ""
+        state.filter_text = f"{team.lower()} g{clock} "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "qend" and state.session is not None:
+        draft, _cands, msg = arm_qend_draft(
+            state.session, state.rows, quantity=_play_quantity(state)
+        )
+        state.draft = draft
+        state.filter_text = "qend "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "td" and _college_mode(state) and state.session is not None:
+        st = state.session.state()
+        if not q.name_tokens:
+            state.message = f"td which team? {st.away.lower()} / {st.home.lower()}"
+            return
+        team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+        if not team:
+            handle_filter_tab(state)
+            return
+        draft, _cands, msg = arm_ncaaf_td_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+            intent=q.intent,
+        )
+        state.draft = draft
+        trail = ""
+        if q.intent == "receiving":
+            trail = " re"
+        elif q.intent == "defense":
+            trail = " d"
+        state.filter_text = f"{team.lower()} td{trail} "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "saf" and state.session is not None:
+        st = state.session.state()
+        if not q.name_tokens:
+            state.message = f"saf which team? {st.away.lower()} / {st.home.lower()}"
+            return
+        team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+        if not team:
+            handle_filter_tab(state)
+            return
+        draft, _cands, msg = arm_safety_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+        )
+        state.draft = draft
+        state.filter_text = f"{team.lower()} saf "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "fg" and _college_mode(state) and state.session is not None:
+        st = state.session.state()
+        if not q.name_tokens:
+            state.message = f"fg which team? {st.away.lower()} / {st.home.lower()}"
+            return
+        team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+        if not team:
+            handle_filter_tab(state)
+            return
+        draft, _cands, msg = arm_ncaaf_fg_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+        )
+        state.draft = draft
+        state.filter_text = f"{team.lower()} fg "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "fg" and state.session is not None:
+        st = state.session.state()
+        if not q.name_tokens:
+            state.message = f"fg which team? {st.away.lower()} / {st.home.lower()}"
+            return
+        team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+        if not team:
+            handle_filter_tab(state)
+            return
+        draft, _cands, msg = arm_fg_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+        )
+        state.draft = draft
+        state.filter_text = f"fg {team.lower()} "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.kind == "td" and q.name_tokens and state.session is not None:
+        draft, _cands, msg = arm_td_draft(
+            state.session,
+            state.rows,
+            q,
+            quantity=_play_quantity(state),
+            intent=q.intent,
+        )
+        state.draft = draft
+        state.committed_player = " ".join(q.name_tokens)
+        if not state.filter_text.endswith(" "):
+            state.filter_text += " "
+        state.message = msg
+        _log_script_draft(state)
+        return
+    if q.name_tokens and q.kind is None and q.intent is None:
+        if _college_mode(state) and state.session is not None:
+            st = state.session.state()
+            team = resolve_game_team(q.name_tokens[0], st.away, st.home)
+            if team:
+                state.filter_text = team.lower() + " "
+                state.message = f"team {team} · type td then Enter"
+                return
+        hits, display = unique_player_rows(state.rows, q.name_tokens)
+        if display:
+            last = display.split()[-1]
+            state.committed_player = last
+            state.filter_text = last + " "
+            state.message = f"player {display} · type td then Enter"
+            return
+        handle_filter_tab(state)
+        return
+    leave_filter_mode(state)
+
+
+def enter_time_mode(state: BrowserState) -> None:
+    state.input_mode = "time"
+    state.time_text = ""
+    st = state.session.state() if state.session is not None else None
+    if st is not None:
+        state.message = (
+            f"TIME Q{st.quarter} {st.away} {st.away_score}-{st.home_score} {st.home} "
+            f"· qend · {st.away.lower()} 7"
+        )
+    else:
+        state.message = "TIME · qend · team score"
+
+
+def handle_time_enter(state: BrowserState) -> None:
+    if state.session is None:
+        state.input_mode = "normal"
+        return
+    parsed = parse_time_line(state.time_text, state.session)
+    if parsed is None:
+        state.message = "time: qend | q 2 | gb 7"
+        return
+    kind, rest = parsed
+    qty = _play_quantity(state)
+    if kind == "qend":
+        _cands, msg = ingest_quarter_end(state.session, quantity=qty, auto_arm=True)
+        state.message = msg
+        state.time_text = ""
+    elif kind == "quarter":
+        from sports_engine.models import EventType, GameEvent
+
+        session = state.session
+        session.ingest(GameEvent(type=EventType.QUARTER, quarter=int(rest), source="timekeeping"))
+        st = session.state()
+        state.message = f"quarter Q{st.quarter}"
+        state.time_text = ""
+    elif kind == "score":
+        team, pts = rest.split()
+        state.message = ingest_score(state.session, team, int(pts))
+        state.time_text = ""
 
 
 def append_filter_char(state: BrowserState, ch: str) -> None:
@@ -2260,6 +3593,7 @@ def append_filter_char(state: BrowserState, ch: str) -> None:
     # Typing from categories with an active filter jumps into All markets.
     if state.mode == "categories":
         open_category(state, "all")
+    _sync_draft_intent(state)
 
 
 def render_browser(state: BrowserState) -> None:
@@ -2282,11 +3616,23 @@ def render_browser(state: BrowserState) -> None:
         match_count = sum(1 for row in state.rows if row_matches_filter(row, state.filter_text))
 
     lines: list[str] = []
-    mode_tag = "FILTER" if state.input_mode == "filter" else "NORMAL"
+    if state.input_mode == "filter":
+        mode_tag = "FILTER"
+    elif state.input_mode == "time":
+        mode_tag = "TIME"
+    else:
+        mode_tag = "NORMAL"
     lines.append(
         f"{state.seed_series}-{state.game_code}   markets={len(state.rows)}   "
         f"{mode_tag}   {ws_line}"
     )
+    if state.session is not None:
+        st = state.session.state()
+        n_arm = len(state.session.arming.armed_bets())
+        lines.append(
+            f"Q{st.quarter}  {st.away} {st.away_score}-{st.home_score} {st.home}  "
+            f"thisQ {st.points_this_quarter}  | armed {n_arm}"
+        )
     filter_line_idx = len(lines)  # 0-based index in lines; terminal row = idx + 1
     filter_line = format_filter_line(state, match_count)
     lines.append(filter_line)
@@ -2433,9 +3779,12 @@ def render_browser(state: BrowserState) -> None:
     sys.stdout.write("\n".join(lines) + "\n")
     # Park the real terminal cursor on the filter caret only in FILTER mode.
     if state.input_mode == "filter" and state.mode in {"categories", "markets"}:
-        # "FILTER> " prefix is 8 chars; caret sits on the █ after needle.
-        caret_col = 8 + len(state.filter_text) + 1  # 1-based columns
-        caret_row = filter_line_idx + 1  # 1-based rows after clear+home
+        caret_col = 8 + len(state.filter_text) + 1
+        caret_row = filter_line_idx + 1
+        sys.stdout.write(f"\033[{caret_row};{caret_col}H")
+    elif state.input_mode == "time":
+        caret_col = 6 + len(state.time_text) + 1
+        caret_row = filter_line_idx + 1
         sys.stdout.write(f"\033[{caret_row};{caret_col}H")
     sys.stdout.flush()
 
@@ -2526,8 +3875,11 @@ def open_orders_page(state: BrowserState) -> None:
     state.sell_confirm = False
     state.sell_confirm_ticker = ""
     state.sell_confirm_qty = 0
-    # Best-effort refresh so exchange positions show up without an extra key.
-    state.message = refresh_exchange_positions(state)
+    # Best-effort refresh so exchange positions/open orders show up without an extra key.
+    if bool(getattr(state.args, "live", False)):
+        state.message = refresh_live_portfolio(state)
+    else:
+        state.message = refresh_exchange_positions(state)
 
 
 def handle_sell_all(state: BrowserState) -> None:
@@ -2596,7 +3948,10 @@ def handle_enter(state: BrowserState) -> None:
         # Enter confirms quit; caller checks quit_confirm after this.
         return
     if state.input_mode == "filter":
-        leave_filter_mode(state)
+        handle_filter_enter(state)
+        return
+    if state.draft is not None:
+        confirm_td_draft(state)
         return
     if state.mode == "categories":
         items = state.category_items()
@@ -2620,6 +3975,9 @@ def handle_back(state: BrowserState) -> bool:
         return False
     if state.input_mode == "filter":
         leave_filter_mode(state)
+        return False
+    if state.input_mode == "time":
+        state.input_mode = "normal"
         return False
     if state.mode == "help":
         state.mode = state.prev_mode
@@ -2649,6 +4007,536 @@ def handle_back(state: BrowserState) -> bool:
         clear_filter(state)
         return False
     return False
+
+
+def make_headless_state(
+    *,
+    seed_series: str,
+    game_code: str,
+    rows: list[MarketRow],
+    args: argparse.Namespace,
+) -> BrowserState:
+    return BrowserState(
+        seed_series=seed_series,
+        game_code=game_code,
+        rows=rows,
+        tracker=NullBookTracker(),
+        args=args,
+        session=make_browse_session(game_code, rows),
+        mode="markets",
+        category="all",
+        script_mode=True,
+    )
+
+
+def run_key_script(state: BrowserState, script: str) -> dict[str, Any]:
+    """Drive the same FILTER/Enter handlers as --browse. No TTY."""
+    for kind, value in parse_key_script(script):
+        if kind == "slash":
+            enter_filter_mode(state, jump_all=True)
+            continue
+        if kind == "enter":
+            if state.input_mode == "time":
+                handle_time_enter(state)
+            elif state.input_mode == "filter":
+                handle_filter_enter(state)
+            else:
+                handle_enter(state)
+            continue
+        if kind == "escape":
+            handle_back(state)
+            continue
+        if kind == "char" and value == "\t":
+            if state.input_mode == "filter":
+                handle_filter_tab(state)
+            continue
+        if kind == "word":
+            if state.input_mode == "time":
+                if state.time_text and not state.time_text.endswith(" "):
+                    state.time_text += " "
+                state.time_text += value
+                continue
+            if state.input_mode != "filter":
+                enter_filter_mode(state, jump_all=True)
+            if state.filter_text and not state.filter_text.endswith(" "):
+                append_filter_char(state, " ")
+            for ch in value:
+                append_filter_char(state, ch)
+            continue
+        if kind == "char" and state.input_mode == "filter":
+            append_filter_char(state, value)
+    st = state.session.state() if state.session is not None else None
+    return {
+        "script": script,
+        "game_code": state.game_code,
+        "filter": state.filter_text,
+        "message": state.message,
+        "committed_player": state.committed_player,
+        "state": None
+        if st is None
+        else {
+            "quarter": st.quarter,
+            "away": st.away,
+            "home": st.home,
+            "away_score": st.away_score,
+            "home_score": st.home_score,
+            "game_tds": st.game_tds,
+        },
+        "log": list(state.script_log),
+    }
+
+
+PROMPT_HELP = """
+NCAAF prompt  (no market list, no /)
+  f td          arm Florida TD bundle
+  f fg          Florida FG +3 and newly cleared totals
+  f saf         Florida defense safety +2 and newly cleared totals
+  f td re       receiving (2+ on the next rec)
+  f td d        plus D/ST
+  pat / 2pt     extra point after a sent TD
+  nopat / no2pt miss
+  qend          end this quarter (Q2 also 1H)
+  o             orders
+  rb            undo last play, then y/n to sell those legs
+  empty Enter   send the armed bundle
+  c             cancel armed bundle and last command (not sent)
+  save NAME     snapshot score/plays/sent markets (no orders)
+  q             quit
+""".strip()
+
+NHL_PROMPT_HELP = """
+NHL prompt  (no market list, no /)
+  fl g          Florida goal +1 and newly cleared overs
+  fl g 8:23     elapsed clock (first-10 YES only before 10:00)
+  sj g          San Jose goal
+  pend          end this period (P3 tied = OT YES; not-tied = game + NO OT)
+  ot            only after regulation ended tied
+  o             orders
+  rb            undo last play, then y/n to sell those legs
+  empty Enter   send the armed bundle
+  c             cancel armed bundle and last command (not sent)
+  save NAME     snapshot score/plays/sent markets (no orders)
+  q             quit
+""".strip()
+
+
+def format_game_stats(state: BrowserState) -> str:
+    if state.session is None:
+        return state.game_code
+    st = state.session.state()
+    args = state.args
+    pending = state.session.pending_extra_team
+    live_raw = "LIVE" if getattr(args, "live", False) else "dry-run"
+    nhl = _nhl_mode(state)
+    if nhl:
+        qbit = nhl_period_label(st.quarter)
+    else:
+        qbit = f"OT{st.quarter - 4}" if st.quarter >= 5 else f"Q{st.quarter}"
+    extra = ""
+    if pending and not nhl:
+        extra = (
+            f"  {paint(args, 'muted', 'extra')} "
+            f"{paint(args, 'home' if str(pending).upper() == st.home.upper() else 'away', pending)}"
+        )
+    return (
+        f"{paint(args, 'quarter', qbit)}  "
+        f"{paint(args, 'away', st.away)} "
+        f"{paint(args, 'score_away', st.away_score)}"
+        f"{paint(args, 'muted', '-')}"
+        f"{paint(args, 'score_home', st.home_score)} "
+        f"{paint(args, 'home', st.home)}"
+        f"{'' if nhl else '  ' + paint(args, 'muted', 'tds') + ' ' + paint(args, 'tds', st.game_tds)}"
+        f"{extra}  "
+        f"{paint(args, 'live' if live_raw == 'LIVE' else 'dry', live_raw)}"
+    )
+
+
+def _draft_legs(state: BrowserState) -> list[dict[str, Any]]:
+    if state.session is None or state.draft is None:
+        return []
+    armed = [
+        b
+        for b in state.session.arming.armed_bets()
+        if b.armed_id in set(state.draft.armed_ids)
+    ]
+    reasons = {
+        c.candidate_id: c.reason for c in state.session.arming.candidates()
+    }
+    out = []
+    for b in armed:
+        row = next((r for r in state.rows if r.ticker.upper() == b.market_id.upper()), None)
+        title = ""
+        if row is not None:
+            title = row.title or row.yes_sub_title or ""
+        out.append(
+            {
+                "side": b.side.value.upper(),
+                "ticker": b.market_id,
+                "reason": reasons.get(b.candidate_id) or b.trigger,
+                "title": title,
+            }
+        )
+    return out
+
+
+def format_draft_lines(state: BrowserState) -> list[str]:
+    legs = _draft_legs(state)
+    args = state.args
+    lines = [paint(args, "ready", f"READY {len(legs)}")]
+    for leg in legs:
+        label = leg["reason"] or leg["title"] or leg["ticker"]
+        lines.append(
+            paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
+        )
+    if not legs:
+        lines.append(paint(args, "muted", "  (nothing to send)"))
+    lines.append(paint(args, "hint", "empty Enter sends · c cancels"))
+    return lines
+
+
+def format_order_lines(state: BrowserState) -> list[str]:
+    live = bool(getattr(state.args, "live", False))
+    notes: list[str] = []
+    if live and not state.script_mode:
+        notes.append(refresh_live_portfolio(state))
+    title_by = {r.ticker.upper(): (r.title or r.yes_sub_title or "") for r in state.rows}
+    resting = list(getattr(SESSION_BETS, "exchange_orders", []) or [])
+    items = orders_page_items(state)
+    if live:
+        lines = [paint(state.args, "muted", n) for n in notes]
+        if SESSION_BETS.orders_error:
+            lines.append(paint(state.args, "loss", f"orders error: {SESSION_BETS.orders_error}"))
+        if resting:
+            lines.append(paint(state.args, "header", f"OPEN ORDERS {len(resting)}"))
+            for it in resting:
+                ticker = str(it.get("ticker") or "")
+                title = title_by.get(ticker.upper(), "") or str(it.get("title") or "")
+                initial = int(it.get("initial") or it.get("qty") or 0)
+                filled = int(it.get("filled") or 0)
+                lines.append(
+                    paint(
+                        state.args,
+                        "muted",
+                        f"  {it.get('side', 'YES'):<3} rest {int(it.get('qty') or 0):>4}/{initial}  "
+                        f"filled={filled}  {ticker}  {title}",
+                    )
+                )
+        positions = [it for it in items if it.get("source") == "exchange"]
+        if positions:
+            tickers = [str(it.get("ticker") or "") for it in positions if it.get("ticker")]
+            if tickers and not state.script_mode:
+                state.tracker.ensure_quotes(tickers, force=True)
+            lines.append(paint(state.args, "header", f"POSITIONS {len(positions)}"))
+            for it in positions:
+                quote = state.tracker.quote(str(it.get("ticker") or ""))
+                money = format_position_money_colored(it, quote, state.args)
+                lead = paint(
+                    state.args,
+                    "muted",
+                    f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}",
+                )
+                tail = paint(
+                    state.args,
+                    "muted",
+                    f"{it.get('ticker', '')}  {it.get('title', '')}",
+                )
+                lines.append(f"{lead}  {money}  {tail}")
+        if not resting and not positions:
+            lines.append(paint(state.args, "muted", "no resting orders · no positions"))
+        return lines
+    if not items:
+        return [paint(state.args, "muted", "no orders")]
+    lines = [paint(state.args, "header", f"ORDERS {len(items)}")]
+    for it in items:
+        lines.append(
+            paint(
+                state.args,
+                "muted",
+                f"  {it.get('side', 'YES'):<3} {it.get('qty', 0):>4}  "
+                f"{it.get('ticker', '')}  {it.get('title', '')}  {it.get('source', '')}",
+            )
+        )
+    return lines
+
+
+def _remaining_session(ticker: str, side: str) -> int:
+    want = str(side or "yes").lower()
+    total = 0
+    for bet in SESSION_BETS.bets:
+        if bet.ticker.upper() != str(ticker).upper():
+            continue
+        if str(bet.side or "yes").lower() != want:
+            continue
+        total += bet.remaining
+    return total
+
+
+def sell_rollback_legs(state: BrowserState, play: Any) -> list[str]:
+    legs = list(getattr(play, "sent", None) or [])
+    if not legs:
+        return ["no positions from that play"]
+    if not state.script_mode:
+        tickers = [str(leg.get("ticker") or "") for leg in legs if leg.get("ticker")]
+        if tickers:
+            state.tracker.ensure_quotes(tickers, force=True)
+    lines = [f"SELL {len(legs)}"]
+    sold = 0
+    live = bool(getattr(state.args, "live", False))
+    for leg in legs:
+        ticker = str(leg.get("ticker") or "")
+        side = str(leg.get("side") or "yes").lower()
+        qty = int(leg.get("quantity") or _play_quantity(state))
+        rem = _remaining_session(ticker, side)
+        if rem <= 0:
+            lines.append(f"  skip {side.upper()} {ticker} (not holding)")
+            continue
+        qty = min(qty, rem)
+        row = next((r for r in state.rows if r.ticker.upper() == ticker.upper()), None)
+        title = (row.title if row is not None else "") or ""
+        quote = state.tracker.quote(ticker) if ticker else None
+        bid = None
+        if quote is not None:
+            bid = quote.yes_bid if side == "yes" else quote.no_bid
+        if bid is None and not live:
+            SESSION_BETS.mark_sold(ticker, qty, side=side)
+            sold += 1
+            lines.append(f"  DRY-RUN SELL {side.upper()} {ticker} x{qty} (no bid yet)")
+            continue
+        if side == "no":
+            ok, msg = sell_no_for_position(
+                args=state.args, ticker=ticker, title=title, count=qty, quote=quote
+            )
+        else:
+            ok, msg = sell_yes_for_position(
+                args=state.args, ticker=ticker, title=title, count=qty, quote=quote
+            )
+        if not bool(getattr(state.args, "_echo_orders", False)):
+            lines.append(f"  {msg}")
+        if ok:
+            sold += 1
+    lines.append(f"sold {sold}/{len(legs)}")
+    return lines
+
+
+def cancel_prompt_draft(state: BrowserState) -> None:
+    if state.session is None or state.draft is None:
+        return
+    for armed_id in list(state.draft.armed_ids):
+        try:
+            state.session.arming.disarm(armed_id)
+        except KeyError:
+            pass
+    state.draft = None
+    state.filter_text = ""
+
+
+def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
+    """One NCAAF prompt command. Empty line sends an armed draft."""
+    raw = str(line or "").strip()
+    low = raw.lower()
+    if state.rollback_offer is not None:
+        play = state.rollback_offer
+        if low in {"y", "yes"}:
+            state.rollback_offer = None
+            return sell_rollback_legs(state, play)
+        if low in {"n", "no", ""}:
+            state.rollback_offer = None
+            return ["kept those positions"]
+        state.rollback_offer = None
+    if low in {"q", "quit", "exit"}:
+        return ["quit"]
+    if low in {"h", "help", "?"}:
+        return [NHL_PROMPT_HELP if _nhl_mode(state) else PROMPT_HELP]
+    if low in {"o", "orders"}:
+        return format_order_lines(state)
+    if low in {"rb", "rollback"}:
+        if state.session is None:
+            return ["nothing to rollback"]
+        if state.draft is not None:
+            cancel_prompt_draft(state)
+        play = state.session.rollback_last_play()
+        if play is None:
+            return ["nothing to rollback"]
+        lines = [f"rolled back {play.label}", format_game_stats(state)]
+        if play.sent:
+            lines.append(f"holding {len(play.sent)} legs from that play — sell them?")
+            for leg in play.sent:
+                side = str(leg.get("side") or "yes").upper()
+                ticker = str(leg.get("ticker") or "")
+                reason = str(leg.get("reason") or "")
+                lines.append(f"  {side:<3} {reason}  {ticker}".rstrip())
+            lines.append("y sell · n keep")
+            state.rollback_offer = play
+        return lines
+    if low in {"c", "x", "cancel"}:
+        if state.draft is None:
+            return ["nothing to cancel"]
+        cmd = (state.last_play_raw or state.filter_text or "").strip()
+        cancel_prompt_draft(state)
+        if cmd:
+            return [f"cancelled {cmd} · not sent"]
+        return ["cancelled · not sent"]
+    if low == "save" or low.startswith("save "):
+        if state.session is None:
+            return ["nothing to save"]
+        name = raw.split(None, 1)[1] if low.startswith("save ") else ""
+        try:
+            root = getattr(state.args, "save_root", None)
+            path = write_save(
+                export_session(state.session, last_play_raw=state.last_play_raw),
+                env=str(getattr(state.args, "kalshi_env", "prod") or "prod"),
+                game_code=state.game_code,
+                name=name or None,
+                root=Path(root) if root else None,
+            )
+        except Exception as extra:  # noqa: BLE001
+            return [f"save failed: {extra}"]
+        return [f"saved {path.stem} → {path}"]
+    if not raw:
+        if state.draft is None:
+            return []
+        confirm_td_draft(state)
+        lines = (
+            []
+            if bool(getattr(state.args, "_echo_orders", False))
+            else list(state.order_echo)
+        )
+        report = state.confirm_report or {}
+        if report:
+            lines.append(
+                f"SUBMITTED {int(report.get('submitted') or 0)} "
+                f"SKIPPED {int(report.get('skipped') or 0)} "
+                f"FAILED {int(report.get('failed') or 0)}"
+            )
+        lines.append(state.message or "sent")
+        return lines
+    if state.draft is not None:
+        cancel_prompt_draft(state)
+    state.filter_text = raw
+    state.last_play_raw = raw
+    state.input_mode = "filter"
+    handle_filter_enter(state)
+    if state.draft is not None:
+        return format_draft_lines(state)
+    if state.message:
+        return [state.message]
+    return ["ok"]
+
+
+def run_college_prompt(
+    *,
+    seed_series: str,
+    game_code: str,
+    rows: list[MarketRow],
+    args: argparse.Namespace,
+    ws_url: str,
+    watch_limit: int,
+    log_raw: bool,
+    no_ws: bool,
+) -> int:
+    """Scrolling > prompt. No curses, no market list."""
+    if not sys.stdin.isatty():
+        eprint("error: --browse prompt needs stdin TTY")
+        return 2
+    tracker = BackgroundBookTracker(
+        rows,
+        ws_url=ws_url,
+        watch_limit=0 if watch_limit < 0 else watch_limit,
+        log_raw=log_raw,
+        args=args,
+    )
+    if no_ws:
+        tracker.status = "disabled"
+    else:
+        tracker.start()
+    default_log = str(
+        Path.home()
+        / ".local"
+        / "share"
+        / "kalshi-multiplex-orderbook"
+        / "sports-order-memory.log"
+    )
+    log_path = getattr(args, "order_log_file", None)
+    if getattr(args, "no_order_log_file", False) or log_path == "":
+        ORDER_LOG.configure(path=None, enabled=True)
+    else:
+        ORDER_LOG.configure(
+            path=str(log_path) if log_path else default_log,
+            idle_dump_s=float(getattr(args, "order_log_idle_s", 2.0) or 2.0),
+            capacity=int(getattr(args, "order_log_capacity", 500) or 500),
+            enabled=True,
+        )
+    state = BrowserState(
+        seed_series=seed_series,
+        game_code=game_code,
+        rows=rows,
+        tracker=tracker,
+        args=args,
+        session=make_browse_session(game_code, rows),
+        mode="markets",
+        category="all",
+    )
+    live = "LIVE" if getattr(args, "live", False) else "dry-run"
+    args._echo_orders = True
+    color_mode = str(getattr(args, "color", "auto") or "auto").lower()
+    if color_mode in {"never", "off", "no"} or str(getattr(args, "palette", "cool")).lower() in {"off", "mono", "none"}:
+        args._color = False
+    elif color_mode in {"always", "on", "yes"}:
+        args._color = True
+    else:
+        args._color = bool(sys.stdout.isatty())
+    banner_name = getattr(args, "banner", None)
+    if (not banner_name or str(banner_name) == "default") and (
+        str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
+    ):
+        banner_name = "hockey"
+    banner = load_banner(banner_name)
+    if banner:
+        print(banner)
+    print(
+        f"{paint(args, 'muted', f'{seed_series}-{game_code}  {len(rows)} markets')}  "
+        f"{paint(args, 'live' if live == 'LIVE' else 'dry', live)}"
+    )
+    print(paint(args, "hint", "type a command (h help) · empty Enter sends"))
+    load_name = getattr(args, "load_save", None)
+    if load_name:
+        try:
+            saved = load_save(
+                env=str(getattr(args, "kalshi_env", "prod") or "prod"),
+                game_code=game_code,
+                name=str(load_name),
+            )
+            import_session(state.session, saved)
+            state.last_play_raw = str(saved.get("last_play_raw") or "")
+        except Exception as extra:  # noqa: BLE001
+            eprint(f"error: --load-save failed: {extra}")
+            return 2
+        eprint(
+            f"loaded save {saved.get('_name')} (no orders submitted) · "
+            f"{format_game_stats(state)}"
+        )
+        print(f"loaded {saved.get('_name')} · {format_game_stats(state)}")
+    try:
+        while True:
+            print(format_game_stats(state))
+            try:
+                line = input(paint(args, "prompt", "> "))
+            except EOFError:
+                print()
+                break
+            except KeyboardInterrupt:
+                print()
+                break
+            for row in handle_prompt_line(state, line):
+                if row == "quit":
+                    return 0
+                print(row)
+    finally:
+        tracker.stop()
+        dumped = ORDER_LOG.maybe_dump_idle(force=True)
+        if dumped:
+            eprint(f"order log dumped: {dumped}")
+    return 0
 
 
 def run_browser(
@@ -2709,17 +4597,13 @@ def run_browser(
         log_path_disp = ORDER_LOG.path or default_log
     eprint(f"order memory log: {log_path_disp} (no write during submit)")
 
-    count_yes = effective_count_yes(args)
-    mode = "LIVE" if args.live else "DRY-RUN"
     state = BrowserState(
         seed_series=seed_series,
         game_code=game_code,
         rows=rows,
         tracker=tracker,
         args=args,
-        message=(
-            f"NORMAL · Enter BUY YES x{count_yes} ({mode}) · o orders · d detail · L log · f filter · Ctrl-H help"
-        ),
+        session=make_browse_session(game_code, rows),
     )
 
     fd = sys.stdin.fileno()
@@ -2800,13 +4684,34 @@ def run_browser(
                 clear_filter(state)
                 continue
 
+            if state.input_mode == "time":
+                if kind == "escape":
+                    state.input_mode = "normal"
+                    continue
+                if kind == "enter":
+                    handle_time_enter(state)
+                    continue
+                if kind == "backspace":
+                    state.time_text = state.time_text[:-1]
+                    continue
+                if kind == "ctrl" and value == "u":
+                    state.time_text = ""
+                    continue
+                if kind == "char" and value.isprintable() and value != "\t":
+                    state.time_text += value
+                    continue
+                continue
+
             # ---- FILTER input mode: all printable chars type into the query ----
             if state.input_mode == "filter":
                 if kind == "escape":
                     leave_filter_mode(state)
                     continue
                 if kind == "enter":
-                    leave_filter_mode(state)
+                    handle_filter_enter(state)
+                    continue
+                if kind == "char" and value == "\t":
+                    handle_filter_tab(state)
                     continue
                 if kind == "backspace":
                     if state.filter_text:
@@ -3031,7 +4936,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--slippage",
         type=int,
         default=1,
-        help="BUY YES limit = YES ask + this many cents (clamped 1..99). Default: 1",
+        help="BUY limit = ask + this many cents (clamped 1..99). Ignored with --brute-force. Default: 1",
+    )
+    p.add_argument(
+        "--brute-force",
+        action="store_true",
+        help=(
+            f"Skip the orderbook. BUY YES and BUY NO IOC at {BRUTE_FORCE_CENTS}c "
+            "for --count. SELL still prices from the live book."
+        ),
     )
     p.add_argument(
         "--time-in-force",
@@ -3095,15 +5008,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--series",
         action="append",
         default=[],
-        help="Only probe these series tickers (repeatable). Default: priority set.",
+        help="Only probe these series tickers (repeatable). Default: every game-scoped series.",
     )
     p.add_argument(
         "--scan-all-series",
         action="store_true",
         help=(
-            "Also probe every league series from GET /series (slow; more 429 risk). "
-            "Default uses a curated priority list only."
+            "Probe every game-scoped league series from GET /series (now the default)."
         ),
+    )
+    p.add_argument(
+        "--priority-only",
+        action="store_true",
+        help="Probe only the curated series list (old default). Skips GET /series.",
     )
     p.add_argument(
         "--include-season-long",
@@ -3146,9 +5063,92 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--browse",
         action="store_true",
         help=(
-            "After discovery, open keyboard market browser. Starts a silent "
-            "background WebSocket book tracker when auth is available. Ctrl-H help."
+            "After discovery, open the operator UI. NCAAF is a scrolling > prompt "
+            "(no market list). NFL is the keyboard browser. Silent WS books when auth is available."
         ),
+    )
+    p.add_argument(
+        "--banner",
+        default="default",
+        help=(
+            "Prompt ASCII banner stem under sports_engine/banners/ "
+            "(default, football, heisman, hockey). NHL defaults to hockey."
+        ),
+    )
+    p.add_argument(
+        "--engine-demo",
+        action="store_true",
+        help=(
+            "Run the sports_engine architecture slice (event → state → candidate "
+            "→ arm → mock execution). Skips catalog/browse. Never sends Kalshi orders."
+        ),
+    )
+    p.add_argument(
+        "--cache-market",
+        action="store_true",
+        help=(
+            "Write discovered markets to disk (default: "
+            "~/.local/share/kalshi-multiplex-orderbook/market-cache/{env}-{game}.json)."
+        ),
+    )
+    p.add_argument(
+        "--use-cache",
+        action="store_true",
+        help="Skip REST discovery; load --cache-market file instead.",
+    )
+    p.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="Delete the cache file, then discover again unless --use-cache finds nothing.",
+    )
+    p.add_argument(
+        "--cache-file",
+        default=None,
+        help="Override market-cache JSON path.",
+    )
+    p.add_argument(
+        "--script",
+        default=None,
+        help=(
+            "Headless operator script using the same FILTER/Enter handlers, e.g. "
+            "'/ wa Enter td Enter re Enter'. Dumps JSON bets. Implies no TTY. "
+            "Does not submit Kalshi orders."
+        ),
+    )
+    p.add_argument(
+        "--script-file",
+        default=None,
+        help="Read --script text from a file.",
+    )
+    p.add_argument(
+        "--load-save",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Load a named game-state save (score, plays, sent markets). "
+            "Does not resubmit orders. NAME=last loads the most recent save."
+        ),
+    )
+    p.add_argument(
+        "--list-saves",
+        action="store_true",
+        help="List named game-state saves for this game and exit.",
+    )
+    p.add_argument(
+        "--palette",
+        choices=("cool", "neon", "dim", "off"),
+        default="cool",
+        help=(
+            "Prompt colors: cool (default, modern), neon, dim, or off. "
+            "Game ticker is bright; READY legs white; paid amber; P/L green/red; "
+            "order status gray."
+        ),
+    )
+    p.add_argument(
+        "--color",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="When to color the prompt (auto = TTY only).",
     )
     p.add_argument(
         "--no-ws",
@@ -3244,10 +5244,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.slippage_cents < 0:
         eprint("error: --slippage-cents must be >= 0")
         return 2
+    brute = bool(getattr(args, "brute_force", False))
+    if brute:
+        eprint(
+            f"BRUTE-FORCE: BUY YES/NO x{effective_count_yes(args)} "
+            f"IOC {BRUTE_FORCE_CENTS}c (no book). SELL still uses the book."
+        )
     if args.live:
         eprint(
             f"LIVE mode: Enter on a market will BUY YES x{effective_count_yes(args)} "
-            f"(ask+{args.slippage_cents}c IOC). Prefer --demo for first tests."
+            + (
+                f"IOC {BRUTE_FORCE_CENTS}c."
+                if brute
+                else f"(ask+{args.slippage_cents}c IOC). Prefer --demo for first tests."
+            )
         )
     else:
         eprint(
@@ -3261,8 +5271,37 @@ def main(argv: list[str] | None = None) -> int:
         eprint(f"error: {exc}")
         return 2
 
+    if bool(getattr(args, "list_saves", False)):
+        listed = list_saves(env=str(args.kalshi_env), game_code=game_code)
+        if not listed:
+            print(f"no saves for {args.kalshi_env} {game_code}")
+            return 0
+        for row in listed:
+            mark = "*" if row.get("last") else " "
+            print(
+                f"{mark} {row['name']:<24} {row.get('n_plays', 0):>3} plays  "
+                f"{row.get('saved_at', '')}  {row['path']}"
+            )
+        return 0
+    if getattr(args, "load_save", None):
+        args.browse = True
+
+    if bool(getattr(args, "engine_demo", False)):
+        from sports_engine.demo import run_engine_demo
+
+        eprint("--engine-demo: mock execution only (Kalshi orders are not sent)")
+        return run_engine_demo(args, game_code=game_code, seed_series=seed_series)
+
     statuses = normalize_status_filter(args.status)
     league = league_prefix_from_series(seed_series)
+    cache_path = Path(args.cache_file) if getattr(args, "cache_file", None) else default_cache_path(
+        game_code, str(args.kalshi_env)
+    )
+    if bool(getattr(args, "clear_cache", False)):
+        if clear_market_cache(cache_path):
+            eprint(f"cleared cache {cache_path}")
+        else:
+            eprint(f"no cache file {cache_path}")
 
     t0 = time.time()
     eprint(
@@ -3270,28 +5309,66 @@ def main(argv: list[str] | None = None) -> int:
     )
     eprint(f"game_code={game_code} seed_series={seed_series} league_prefix={league}")
     eprint(f"status_filter={'all' if not statuses else ','.join(sorted(statuses))}")
-    eprint(f"discovery={args.discovery} scan_all_series={bool(args.scan_all_series)}")
-
-    candidates = build_candidate_series(
-        args.host,
-        league_prefix=league,
-        seed_series=seed_series,
-        explicit_series=args.series or None,
-        include_season_long=bool(args.include_season_long),
-        scan_all_series=bool(args.scan_all_series),
+    scan_all = True
+    if args.series or bool(getattr(args, "priority_only", False)):
+        scan_all = False
+    if bool(args.scan_all_series):
+        scan_all = True
+    eprint(
+        f"discovery={args.discovery} scan_all_series={scan_all} "
+        f"priority_only={bool(getattr(args, 'priority_only', False))}"
     )
-    if args.max_series and args.max_series > 0:
-        candidates = candidates[: args.max_series]
-    eprint(f"probing {len(candidates)} series")
 
-    rows, hits, errors = discover_game_markets(
-        args.host,
-        game_code=game_code,
-        statuses=statuses,
-        candidate_series=candidates,
-        discovery=str(args.discovery),
-        pause_s=max(0.0, float(args.pause)),
-    )
+    rows: list[MarketRow] | None = None
+    hits: list[Any] = []
+    errors: list[Any] = []
+    loaded_cache = False
+    use_cache = bool(getattr(args, "use_cache", False))
+    if use_cache and cache_path.is_file():
+        data = load_market_cache(cache_path)
+        rows = []
+        for rec in data.get("markets") or []:
+            if not isinstance(rec, dict):
+                continue
+            row = market_row_from_raw(rec)
+            if row is not None:
+                rows.append(row)
+        hits = sorted({r.series_ticker for r in rows})
+        loaded_cache = True
+        eprint(f"loaded {len(rows)} markets from cache {cache_path}")
+    elif use_cache:
+        eprint(f"error: --use-cache but no file at {cache_path} (run --cache-market first)")
+        return 2
+
+    if rows is None:
+        candidates = build_candidate_series(
+            args.host,
+            league_prefix=league,
+            seed_series=seed_series,
+            explicit_series=args.series or None,
+            include_season_long=bool(args.include_season_long),
+            scan_all_series=scan_all,
+        )
+        if args.max_series and args.max_series > 0:
+            candidates = candidates[: args.max_series]
+        eprint(f"probing {len(candidates)} series")
+        rows, hits, errors = discover_game_markets(
+            args.host,
+            game_code=game_code,
+            statuses=statuses,
+            candidate_series=candidates,
+            discovery=str(args.discovery),
+            pause_s=max(0.0, float(args.pause)),
+        )
+        if bool(getattr(args, "cache_market", False)) and rows:
+            save_market_cache(
+                cache_path,
+                rows=rows,
+                game_code=game_code,
+                seed_series=seed_series,
+                kalshi_env=str(args.kalshi_env),
+            )
+            eprint(f"cached {len(rows)} markets → {cache_path}")
     elapsed = time.time() - t0
 
     if not rows:
@@ -3323,8 +5400,49 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 1
 
+    script_text = getattr(args, "script", None)
+    script_file = getattr(args, "script_file", None)
+    if script_file:
+        script_text = Path(script_file).expanduser().read_text(encoding="utf-8")
+    if script_text:
+        state = make_headless_state(
+            seed_series=seed_series,
+            game_code=game_code,
+            rows=rows,
+            args=args,
+        )
+        report = run_key_script(state, script_text)
+        print(json.dumps(report, indent=2))
+        return 0
+
+    if (
+        bool(getattr(args, "cache_market", False))
+        and not args.browse
+        and not args.watch
+        and not args.json
+    ):
+        print(f"{len(rows)} markets → {cache_path}")
+        return 0
+
     if args.browse:
-        # Compact discovery summary on stderr; UI owns the screen.
+        college = str(seed_series or "").upper().startswith("KXNCAAF") or is_college_rows(rows)
+        nhl = str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
+        if college or nhl:
+            kind = "NHL" if nhl else "NCAAF"
+            eprint(
+                f"discovered {len(rows)} markets across {len(hits)} series "
+                f"in {elapsed:.1f}s; {kind} prompt ({args.kalshi_env}/{mode})"
+            )
+            return run_college_prompt(
+                seed_series=seed_series,
+                game_code=game_code,
+                rows=rows,
+                args=args,
+                ws_url=str(args.ws_url),
+                watch_limit=int(args.watch_limit),
+                log_raw=bool(args.log_raw),
+                no_ws=bool(args.no_ws),
+            )
         eprint(
             f"discovered {len(rows)} markets across {len(hits)} series "
             f"in {elapsed:.1f}s; opening browser ({args.kalshi_env}/{mode})"

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Candidate series lists. No network."""
+
+from __future__ import annotations
+
+import unittest
+
+from kalshi_sports_trader import (
+    build_candidate_series,
+    league_prefix_from_series,
+    looks_season_long,
+)
+
+
+class TestDiscovery(unittest.TestCase):
+    def test_ncaaf_is_not_moneyline_only(self) -> None:
+        prefix = league_prefix_from_series("KXNCAAFGAME")
+        self.assertEqual(prefix, "KXNCAAF")
+        cands = build_candidate_series(
+            "https://unused.example",
+            league_prefix=prefix,
+            seed_series="KXNCAAFGAME",
+            explicit_series=None,
+            include_season_long=False,
+            scan_all_series=False,
+        )
+        self.assertIn("KXNCAAFGAME", cands)
+        self.assertIn("KXNCAAFSPREAD", cands)
+        self.assertIn("KXNCAAFTOTAL", cands)
+        self.assertIn("KXNCAAF1QTOTAL", cands)
+        self.assertIn("KXNCAAFOT", cands)
+        self.assertGreater(len(cands), 10)
+
+    def test_nfl_still_has_priority_list(self) -> None:
+        cands = build_candidate_series(
+            "https://unused.example",
+            league_prefix="KXNFL",
+            seed_series="KXNFLGAME",
+            explicit_series=None,
+            include_season_long=False,
+            scan_all_series=False,
+        )
+        self.assertIn("KXNFLFIRSTTD", cands)
+        self.assertIn("KXNFLFG", cands)
+
+    def test_ot_is_game_scoped(self) -> None:
+        self.assertFalse(looks_season_long("KXNCAAFOT"))
+        self.assertFalse(looks_season_long("KXNCAAFSPREAD"))
+        self.assertTrue(looks_season_long("KXNCAAFPLAYOFF"))
+
+    def test_nhl_game_scoped_not_moneyline_only(self) -> None:
+        prefix = league_prefix_from_series("KXNHLGAME")
+        self.assertEqual(prefix, "KXNHL")
+        cands = build_candidate_series(
+            "https://unused.example",
+            league_prefix=prefix,
+            seed_series="KXNHLGAME",
+            explicit_series=None,
+            include_season_long=False,
+            scan_all_series=False,
+        )
+        self.assertIn("KXNHLGAME", cands)
+        self.assertIn("KXNHLSPREAD", cands)
+        self.assertIn("KXNHL1P", cands)
+        self.assertIn("KXNHL3PTOTAL", cands)
+        self.assertIn("KXNHLOT", cands)
+        self.assertIn("KXNHLF10G", cands)
+        self.assertNotIn("KXNHLWINS", cands)
+        self.assertFalse(looks_season_long("KXNHL1P"))
+        self.assertFalse(looks_season_long("KXNHLOT"))
+        self.assertFalse(looks_season_long("KXNHLF10G"))
+        self.assertTrue(looks_season_long("KXNHLWINS"))
+        self.assertTrue(looks_season_long("KXNHLSERIES"))
+        self.assertTrue(looks_season_long("KXNHLMVP"))
+
+
+if __name__ == "__main__":
+    unittest.main()
