@@ -14,5 +14,8 @@ dependencies = [
     "cryptography>=41",
 ]
 
+[project.optional-dependencies]
+polymarket = ["polymarket-us"]
+
 [tool.setuptools]
 packages = ["kx_orderbooks"]

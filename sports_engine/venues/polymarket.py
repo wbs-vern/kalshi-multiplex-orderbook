@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,10 +26,44 @@ from ..intents import (
     KIND_TEAM_TOTAL,
     BetIntent,
 )
+from ..catalog import (
+    NHL_GAME_SPREAD_SERIES,
+    NHL_GAME_TOTAL_SERIES,
+    NHL_GAME_WINNER_SERIES,
+    NHL_OT_SERIES,
+    NHL_P_SPREAD_SERIES,
+    NHL_P_TOTAL_SERIES,
+    NHL_P_WINNER_SERIES,
+    NHL_TEAM_TOTAL_SERIES,
+)
 from ..models import BetSide
 from .base import ResolvedMarket, VenueResult
 
 POLYMARKET_HOST = "https://gateway.polymarket.us"
+POLY_LEAGUES = {"nhl", "nfl", "nba", "mlb", "ncaaf", "ncaab", "cfb"}
+SEED_FOR_LEAGUE = {
+    "nhl": "KXNHLGAME",
+    "nfl": "KXNFLGAME",
+    "ncaaf": "KXNCAAFGAME",
+    "cfb": "KXNCAAFGAME",
+}
+HOCKEY_TYPE_MAP = {
+    "hockey_team_first_period_total": (KIND_PERIOD_TOTAL, 1),
+    "hockey_team_second_period_total": (KIND_PERIOD_TOTAL, 2),
+    "hockey_team_third_period_total": (KIND_PERIOD_TOTAL, 3),
+    "hockey_team_first_period_winner": (KIND_PERIOD_WINNER, 1),
+    "hockey_team_second_period_winner": (KIND_PERIOD_WINNER, 2),
+    "hockey_team_third_period_winner": (KIND_PERIOD_WINNER, 3),
+    "hockey_team_first_period_spread": (KIND_PERIOD_SPREAD, 1),
+    "hockey_team_second_period_spread": (KIND_PERIOD_SPREAD, 2),
+    "hockey_team_third_period_spread": (KIND_PERIOD_SPREAD, 3),
+    "hockey_team_full_game_winner": (KIND_GAME_WINNER, None),
+    "hockey_team_regulation_winner": (KIND_GAME_WINNER, None),
+    "hockey_team_full_game_spread": (KIND_GAME_SPREAD, None),
+    "hockey_team_full_game_total": (KIND_GAME_TOTAL, None),
+    "hockey_team_total_goals": (KIND_TEAM_TOTAL, None),
+    "hockey_game_overtime": (KIND_OVERTIME, None),
+}
 _PERIOD_RE = re.compile(
     r"\b(?:(?:1st|first|p\s*1|period\s*1)|(?:2nd|second|p\s*2|period\s*2)|"
     r"(?:3rd|third|p\s*3|period\s*3)|(?:4th|fourth|q\s*4|quarter\s*4))\b",
@@ -70,6 +105,44 @@ def _period_from_text(text: str) -> int | None:
     return None
 
 
+def looks_polymarket_game(raw: str) -> bool:
+    text = str(raw or "").strip().lower()
+    if not text:
+        return False
+    if "polymarket" in text:
+        return True
+    if text.startswith("kx"):
+        return False
+    slug = text.rstrip("/").rsplit("/", 1)[-1]
+    head = slug.split("-")[0]
+    if head not in POLY_LEAGUES:
+        return False
+    return bool(re.search(r"\d{4}-\d{2}-\d{2}", slug) or len(slug.split("-")) >= 3)
+
+
+def parse_polymarket_game(raw: str) -> tuple[str, str]:
+    text = str(raw or "").strip().strip('"').strip("'")
+    if "://" in text:
+        text = urllib.parse.urlparse(text).path
+    slug = text.strip("/").rsplit("/", 1)[-1].lower()
+    league = slug.split("-")[0]
+    seed = SEED_FOR_LEAGUE.get(league, league.upper())
+    return seed, slug
+
+
+def _team_from_sides(raw: dict[str, Any]) -> str | None:
+    for side in raw.get("marketSides") or []:
+        if not isinstance(side, dict):
+            continue
+        team = side.get("team")
+        if not isinstance(team, dict):
+            continue
+        abbr = team.get("displayAbbreviation") or team.get("abbreviation")
+        if abbr:
+            return str(abbr).upper()
+    return None
+
+
 def _team_from_text(text: str, aliases: dict[str, tuple[str, ...]]) -> str | None:
     blob = _norm(text)
     hits = [code for code, names in aliases.items() if any(name in blob for name in names)]
@@ -94,9 +167,27 @@ def classify_polymarket_market(
     blob = _norm(question + " " + title)
     period = _period_from_text(blob)
     aliases = team_aliases or {}
-    team = _team_from_text(blob, aliases)
+    team = _team_from_sides(raw) or _team_from_text(blob, aliases)
     kind = ""
     floor = line
+    mapped = HOCKEY_TYPE_MAP.get(sports_type)
+    if mapped:
+        kind, mapped_period = mapped
+        if mapped_period is not None:
+            period = mapped_period
+        return PolymarketMarket(
+            slug=slug,
+            question=question,
+            sport=sport or "nhl",
+            kind=kind,
+            period=period,
+            team=team,
+            floor=floor,
+            title=title,
+            sports_type=sports_type,
+            line=line,
+            raw=raw,
+        )
     if "first 10" in blob or "first ten" in blob or "f10" in blob:
         kind = KIND_FIRST_10
     elif "overtime" in blob or blob.endswith(" ot") or " ot " in f" {blob} ":
@@ -183,6 +274,26 @@ def markets_from_payload(
     return out
 
 
+def series_for_market(market: PolymarketMarket) -> str:
+    if market.kind == KIND_PERIOD_TOTAL and market.period:
+        return NHL_P_TOTAL_SERIES.get(int(market.period), "")
+    if market.kind == KIND_PERIOD_WINNER and market.period:
+        return NHL_P_WINNER_SERIES.get(int(market.period), "")
+    if market.kind == KIND_PERIOD_SPREAD and market.period:
+        return NHL_P_SPREAD_SERIES.get(int(market.period), "")
+    if market.kind == KIND_GAME_WINNER:
+        return NHL_GAME_WINNER_SERIES
+    if market.kind == KIND_GAME_SPREAD:
+        return NHL_GAME_SPREAD_SERIES
+    if market.kind == KIND_GAME_TOTAL:
+        return NHL_GAME_TOTAL_SERIES
+    if market.kind == KIND_TEAM_TOTAL:
+        return NHL_TEAM_TOTAL_SERIES
+    if market.kind == KIND_OVERTIME:
+        return NHL_OT_SERIES
+    return "POLYMARKET"
+
+
 class PolymarketVenue:
     name = "polymarket"
     dry_run_only = True
@@ -198,6 +309,13 @@ class PolymarketVenue:
         self.markets = list(markets or [])
         self.sport = sport
         self.team_aliases = team_aliases or {}
+
+    def load_event(self, event: dict[str, Any]) -> None:
+        self.markets = markets_from_payload(
+            {"markets": list(event.get("markets") or [])},
+            sport=self.sport,
+            team_aliases=self.team_aliases,
+        )
 
     def load_json(self, path: str | Path) -> None:
         blob = json.loads(Path(path).read_text(encoding="utf-8"))

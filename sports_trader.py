@@ -67,7 +67,14 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from sports_engine.banner import load_banner
 from sports_engine.intents import infer_intent
-from sports_engine.venues.polymarket import PolymarketVenue
+from sports_engine.venues.polymarket import (
+    PolymarketVenue,
+    classify_polymarket_market,
+    looks_polymarket_game,
+    parse_polymarket_game,
+    series_for_market,
+)
+from sports_engine.venues.polymarket_client import retrieve_event_by_slug
 from sports_engine.venues.router import parse_backend_names
 from sports_engine.game_save import (
     export_session,
@@ -429,11 +436,14 @@ def normalize_status_filter(status: str | None) -> set[str]:
     return {p.strip().lower() for p in text.split(",") if p.strip()}
 
 
-def parse_game_input(raw: str) -> tuple[str, str]:
+def parse_game_input(raw: str, *, backend: str = "kalshi") -> tuple[str, str]:
     """Return (series_ticker, game_code) from URL or SERIES-GAMECODE text."""
     text = str(raw or "").strip().strip('"').strip("'")
     if not text:
         raise ValueError("empty game id")
+    names = parse_backend_names(backend)
+    if looks_polymarket_game(text) or names == ("polymarket",):
+        return parse_polymarket_game(text)
 
     if "://" in text or (text.count("/") >= 1 and " " not in text):
         path = urllib.parse.urlparse(text).path if "://" in text else text
@@ -625,18 +635,26 @@ def series_from_event_ticker(event_ticker: str) -> str:
 
 
 def market_row_from_raw(raw: dict[str, Any]) -> MarketRow | None:
-    ticker = str(raw.get("ticker") or "").upper()
+    raw_ticker = str(raw.get("ticker") or "")
+    if raw.get("sportsMarketType") or raw.get("marketSides"):
+        ticker = raw_ticker
+        event_ticker = str(raw.get("event_ticker") or "")
+    else:
+        ticker = raw_ticker.upper()
+        event_ticker = str(raw.get("event_ticker") or "").upper()
     if not ticker:
         return None
-    event_ticker = str(raw.get("event_ticker") or "").upper()
     return MarketRow(
         ticker=ticker,
         title=str(raw.get("title") or ""),
         event_ticker=event_ticker,
         series_ticker=(
-            series_from_event_ticker(event_ticker)
-            if event_ticker
-            else series_from_event_ticker(ticker)
+            str(raw.get("series_ticker") or "")
+            or (
+                series_from_event_ticker(event_ticker)
+                if event_ticker
+                else series_from_event_ticker(ticker)
+            )
         ),
         status=str(raw.get("status") or ""),
         yes_sub_title=str(raw.get("yes_sub_title") or ""),
@@ -4102,6 +4120,30 @@ def _team_aliases(away: str, home: str) -> dict[str, tuple[str, ...]]:
     return out
 
 
+def rows_from_polymarket_event(event: dict[str, Any], *, sport: str = "nhl") -> list[MarketRow]:
+    out: list[MarketRow] = []
+    slug = str(event.get("slug") or "")
+    for raw in event.get("markets") or []:
+        if not isinstance(raw, dict):
+            continue
+        classified = classify_polymarket_market(raw, sport=sport)
+        ticker = classified.slug or str(raw.get("id") or "")
+        if not ticker:
+            continue
+        rec = dict(raw)
+        rec["ticker"] = ticker
+        rec["event_ticker"] = slug
+        rec["series_ticker"] = series_for_market(classified)
+        rec["floor_strike"] = classified.floor
+        rec["title"] = classified.title or classified.question
+        rec["yes_sub_title"] = classified.title
+        rec["status"] = str(raw.get("status") or raw.get("ep3Status") or "")
+        row = market_row_from_raw(rec)
+        if row is not None:
+            out.append(row)
+    return out
+
+
 def attach_venues(state: BrowserState) -> None:
     names = parse_backend_names(getattr(state.args, "backend", "kalshi"))
     if "polymarket" not in names:
@@ -4119,6 +4161,12 @@ def attach_venues(state: BrowserState) -> None:
             venue.load_json(path)
         except (OSError, ValueError) as exc:
             eprint(f"warning: --polymarket-markets: {exc}")
+    elif any(isinstance(getattr(row, "raw", None), dict) for row in state.rows):
+        venue.markets = [
+            classify_polymarket_market(row.raw, sport=sport, team_aliases=aliases)
+            for row in state.rows
+            if isinstance(getattr(row, "raw", None), dict)
+        ]
     elif not state.script_mode:
         slug = {"nhl": "nhl", "nfl": "nfl"}.get(sport)
         if slug:
@@ -5407,7 +5455,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     try:
-        seed_series, game_code = parse_game_input(args.game)
+        seed_series, game_code = parse_game_input(
+            args.game, backend=str(getattr(args, "backend", "kalshi"))
+        )
     except ValueError as exc:
         eprint(f"error: {exc}")
         return 2
@@ -5479,6 +5529,34 @@ def main(argv: list[str] | None = None) -> int:
         eprint(f"loaded {len(rows)} markets from cache {cache_path}")
     elif use_cache:
         eprint(f"error: --use-cache but no file at {cache_path} (run --cache-market first)")
+        return 2
+
+    if rows is None and "polymarket" in names and looks_polymarket_game(args.game):
+        sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+        eprint(f"discovery=polymarket_us events.retrieve_by_slug slug={game_code}")
+        event = retrieve_event_by_slug(game_code)
+        if event is None:
+            eprint(f"error: Polymarket event not found: {game_code}")
+            return 2
+        rows = rows_from_polymarket_event(event, sport=sport)
+        hits = series_hit_counts(rows)
+        eprint(
+            f"loaded {len(rows)} Polymarket markets from {event.get('title') or game_code}"
+        )
+        if bool(getattr(args, "cache_market", False)) and rows:
+            save_market_cache(
+                cache_path,
+                rows=rows,
+                game_code=game_code,
+                seed_series=seed_series,
+                kalshi_env=str(args.kalshi_env),
+            )
+            eprint(f"cached {len(rows)} markets → {cache_path}")
+    elif rows is None and names == ("polymarket",):
+        eprint(
+            "error: --backend polymarket expects a Polymarket event slug "
+            "(e.g. nhl-fla-ana-2026-10-04)"
+        )
         return 2
 
     if rows is None:

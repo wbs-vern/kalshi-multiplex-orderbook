@@ -18,8 +18,15 @@ from sports_engine.intents import (
     infer_intent,
 )
 from sports_engine.models import BetSide
-from sports_engine.venues.polymarket import PolymarketVenue, classify_polymarket_market
+from sports_engine.venues.polymarket import (
+    PolymarketVenue,
+    classify_polymarket_market,
+    looks_polymarket_game,
+    parse_polymarket_game,
+)
+from sports_engine.venues.polymarket_client import unwrap_event
 from sports_engine.venues.router import parse_backend_names
+from sports_trader import parse_game_input, rows_from_polymarket_event
 from tests.test_sports_nhl import args as nhl_args
 from tests.test_sports_nhl import fixture as nhl_fixture
 
@@ -68,6 +75,57 @@ class TestIntents(unittest.TestCase):
             "yes",
         )
         self.assertEqual(f10.kind, KIND_FIRST_10)
+
+
+class TestPolymarketDiscovery(unittest.TestCase):
+    def test_parse_slug_not_kalshi_series(self) -> None:
+        self.assertTrue(looks_polymarket_game("nhl-fla-ana-2026-10-04"))
+        seed, slug = parse_polymarket_game("nhl-fla-ana-2026-10-04")
+        self.assertEqual(seed, "KXNHLGAME")
+        self.assertEqual(slug, "nhl-fla-ana-2026-10-04")
+        seed2, code = parse_game_input(
+            "nhl-fla-ana-2026-10-04", backend="polymarket"
+        )
+        self.assertEqual(seed2, "KXNHLGAME")
+        self.assertEqual(code, "nhl-fla-ana-2026-10-04")
+
+    def test_rows_from_event_payload(self) -> None:
+        payload = {
+            "event": {
+                "slug": "nhl-fla-ana-2026-10-04",
+                "title": "FLA Panthers vs. ANA Ducks",
+                "markets": [
+                    {
+                        "slug": "tsc-nhl-fla-ana-2026-10-04-tt-fla-0pt5",
+                        "question": "Will FLA Panthers score more than 0.5 goals?",
+                        "title": "Panthers over 0.5 total goals",
+                        "titleShort": "FLA over 0.5 goals",
+                        "sportsMarketType": "hockey_team_total_goals",
+                        "line": 0.5,
+                        "status": "MARKET_STATUS_OPEN",
+                        "marketSides": [
+                            {
+                                "long": True,
+                                "team": {
+                                    "abbreviation": "fla",
+                                    "displayAbbreviation": "FLA",
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        }
+        event = unwrap_event(payload)
+        assert event is not None
+        rows = rows_from_polymarket_event(event, sport="nhl")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].ticker, "tsc-nhl-fla-ana-2026-10-04-tt-fla-0pt5")
+        self.assertEqual(rows[0].series_ticker, "KXNHLTEAMTOTAL")
+        classified = classify_polymarket_market(event["markets"][0], sport="nhl")
+        self.assertEqual(classified.kind, "team_total")
+        self.assertEqual(classified.team, "FLA")
+        self.assertEqual(classified.floor, 0.5)
 
 
 class TestPolymarketVenue(unittest.TestCase):

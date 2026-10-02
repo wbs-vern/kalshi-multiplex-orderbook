@@ -147,6 +147,10 @@ def ticker_parts(ticker: str) -> tuple[str, str, str]:
 
 def teams_from_game_code(game_code: str) -> tuple[str, str]:
     text = str(game_code or "").upper().strip()
+    tokens = [t for t in re.split(r"[^A-Z0-9]+", text) if t]
+    codes = [t for t in tokens if t in TEAM_ABBREVS]
+    if len(codes) >= 2:
+        return codes[0], codes[1]
     matched = _GAME_DATE_RE.match(text)
     blob = matched.group(2) if matched else text
     found: list[tuple[str, str]] = []
@@ -476,6 +480,16 @@ def market_id(row: Any) -> str:
 
 
 def team_abbrev_from_row(row: Any, game_code: str) -> str | None:
+    raw = getattr(row, "raw", None)
+    if isinstance(raw, dict):
+        for side in raw.get("marketSides") or []:
+            if not isinstance(side, dict):
+                continue
+            team = side.get("team")
+            if isinstance(team, dict):
+                abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
+                if abbr:
+                    return abbr
     suffix = ticker_parts(str(getattr(row, "ticker", "") or ""))[2]
     away, home = teams_from_game_code(game_code)
     hits = [code for code in (away, home) if suffix.startswith(code)]
