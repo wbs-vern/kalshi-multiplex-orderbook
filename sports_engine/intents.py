@@ -1,0 +1,221 @@
+"""Canonical bet intents. Strategies speak this; venues map it to tickers/slugs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .catalog import (
+    NCAAF_GAME_SPREAD_SERIES,
+    NCAAF_GAME_TOTAL_SERIES,
+    NCAAF_GAME_WINNER_SERIES,
+    NCAAF_OT_SERIES,
+    NCAAF_Q_SPREAD_SERIES,
+    NCAAF_Q_TOTAL_SERIES,
+    NCAAF_Q_WINNER_SERIES,
+    NCAAF_TEAM_TOTAL_SERIES,
+    NFL_GAME_SPREAD_SERIES,
+    NFL_GAME_TOTAL_SERIES,
+    NFL_GAME_WINNER_SERIES,
+    NFL_Q_SPREAD_SERIES,
+    NFL_Q_WINNER_SERIES,
+    NFL_TEAM_TOTAL_SERIES,
+    NHL_F10G_SERIES,
+    NHL_GAME_SPREAD_SERIES,
+    NHL_GAME_TOTAL_SERIES,
+    NHL_GAME_WINNER_SERIES,
+    NHL_OT_SERIES,
+    NHL_P_SPREAD_SERIES,
+    NHL_P_TOTAL_SERIES,
+    NHL_P_WINNER_SERIES,
+    NHL_TEAM_TOTAL_SERIES,
+    Q_TOTAL_SERIES,
+    row_floor,
+    row_series,
+    team_abbrev_from_row,
+)
+from .models import BetSide
+
+KIND_PERIOD_WINNER = "period_winner"
+KIND_PERIOD_SPREAD = "period_spread"
+KIND_PERIOD_TOTAL = "period_total"
+KIND_QUARTER_WINNER = "quarter_winner"
+KIND_QUARTER_SPREAD = "quarter_spread"
+KIND_QUARTER_TOTAL = "quarter_total"
+KIND_GAME_WINNER = "game_winner"
+KIND_GAME_SPREAD = "game_spread"
+KIND_GAME_TOTAL = "game_total"
+KIND_TEAM_TOTAL = "team_total"
+KIND_OVERTIME = "overtime"
+KIND_FIRST_10 = "first_10"
+KIND_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class BetIntent:
+    """Exchange-independent action: 'P1 total over 0.5 YES'."""
+
+    kind: str
+    side: BetSide
+    sport: str = ""
+    period: int | None = None
+    team: str | None = None
+    floor: float | None = None
+    label: str = ""
+    source_id: str = ""
+
+    def key(self) -> tuple[Any, ...]:
+        floor = None if self.floor is None else round(float(self.floor), 3)
+        return (
+            self.sport,
+            self.kind,
+            self.period,
+            str(self.team or "").upper(),
+            floor,
+            self.side.value,
+        )
+
+
+def _rev(mapping: dict[int, str]) -> dict[str, int]:
+    return {str(series).upper(): int(num) for num, series in mapping.items()}
+
+
+_NHL_P_WIN = _rev(NHL_P_WINNER_SERIES)
+_NHL_P_SPREAD = _rev(NHL_P_SPREAD_SERIES)
+_NHL_P_TOTAL = _rev(NHL_P_TOTAL_SERIES)
+_NCAAF_Q_WIN = _rev(NCAAF_Q_WINNER_SERIES)
+_NCAAF_Q_SPREAD = _rev(NCAAF_Q_SPREAD_SERIES)
+_NCAAF_Q_TOTAL = _rev(NCAAF_Q_TOTAL_SERIES)
+_NFL_Q_WIN = _rev(NFL_Q_WINNER_SERIES)
+_NFL_Q_SPREAD = _rev(NFL_Q_SPREAD_SERIES)
+_NFL_Q_TOTAL = _rev(Q_TOTAL_SERIES)
+
+
+def intent_label(intent: BetIntent) -> str:
+    if intent.label:
+        return intent.label
+    side = intent.side.value.upper()
+    team = intent.team or ""
+    floor = intent.floor
+    if intent.kind == KIND_PERIOD_TOTAL:
+        return f"{side} — P{intent.period} over {floor}"
+    if intent.kind == KIND_PERIOD_WINNER:
+        if str(team).upper() == "TIE":
+            return f"{side} — P{intent.period} tie"
+        return f"{side} — {team} wins P{intent.period}"
+    if intent.kind == KIND_PERIOD_SPREAD:
+        return f"{side} — {team} P{intent.period} by {floor}+"
+    if intent.kind == KIND_QUARTER_TOTAL:
+        return f"{side} — Q{intent.period} over {floor}"
+    if intent.kind == KIND_QUARTER_WINNER:
+        return f"{side} — {team} wins Q{intent.period}"
+    if intent.kind == KIND_QUARTER_SPREAD:
+        return f"{side} — {team} Q{intent.period} by {floor}+"
+    if intent.kind == KIND_GAME_WINNER:
+        return f"{side} — {team} wins"
+    if intent.kind == KIND_GAME_SPREAD:
+        return f"{side} — {team} wins by {floor}+"
+    if intent.kind == KIND_GAME_TOTAL:
+        return f"{side} — game over {floor}"
+    if intent.kind == KIND_TEAM_TOTAL:
+        return f"{side} — {team} over {floor}"
+    if intent.kind == KIND_OVERTIME:
+        return f"{side} — overtime"
+    if intent.kind == KIND_FIRST_10:
+        return f"{side} — goal in first 10 min"
+    return f"{side} — {intent.kind}"
+
+
+def infer_intent(
+    row: Any,
+    side: BetSide | str,
+    *,
+    game_code: str = "",
+    reason: str = "",
+) -> BetIntent:
+    """Map a Kalshi catalog row onto a canonical intent. Core stays ticker-free after this."""
+    series = row_series(row)
+    ticker = str(getattr(row, "ticker", "") or "")
+    raw_side = side.value if isinstance(side, BetSide) else str(side or "yes")
+    bet_side = BetSide.NO if str(raw_side).lower() == "no" else BetSide.YES
+    team = team_abbrev_from_row(row, game_code)
+    floor = row_floor(row)
+    sport = ""
+    kind = KIND_UNKNOWN
+    period: int | None = None
+    if series.startswith("KXNHL"):
+        sport = "nhl"
+        if series in _NHL_P_TOTAL:
+            kind, period = KIND_PERIOD_TOTAL, _NHL_P_TOTAL[series]
+        elif series in _NHL_P_WIN:
+            kind, period = KIND_PERIOD_WINNER, _NHL_P_WIN[series]
+        elif series in _NHL_P_SPREAD:
+            kind, period = KIND_PERIOD_SPREAD, _NHL_P_SPREAD[series]
+        elif series == NHL_GAME_WINNER_SERIES:
+            kind = KIND_GAME_WINNER
+        elif series == NHL_GAME_SPREAD_SERIES:
+            kind = KIND_GAME_SPREAD
+        elif series == NHL_GAME_TOTAL_SERIES:
+            kind = KIND_GAME_TOTAL
+        elif series == NHL_TEAM_TOTAL_SERIES:
+            kind = KIND_TEAM_TOTAL
+        elif series == NHL_OT_SERIES:
+            kind = KIND_OVERTIME
+        elif series == NHL_F10G_SERIES:
+            kind = KIND_FIRST_10
+    elif series.startswith("KXNCAAF"):
+        sport = "ncaaf"
+        if series in _NCAAF_Q_TOTAL:
+            kind, period = KIND_QUARTER_TOTAL, _NCAAF_Q_TOTAL[series]
+        elif series in _NCAAF_Q_WIN:
+            kind, period = KIND_QUARTER_WINNER, _NCAAF_Q_WIN[series]
+        elif series in _NCAAF_Q_SPREAD:
+            kind, period = KIND_QUARTER_SPREAD, _NCAAF_Q_SPREAD[series]
+        elif series == NCAAF_GAME_WINNER_SERIES:
+            kind = KIND_GAME_WINNER
+        elif series == NCAAF_GAME_SPREAD_SERIES:
+            kind = KIND_GAME_SPREAD
+        elif series == NCAAF_GAME_TOTAL_SERIES:
+            kind = KIND_GAME_TOTAL
+        elif series == NCAAF_TEAM_TOTAL_SERIES:
+            kind = KIND_TEAM_TOTAL
+        elif series == NCAAF_OT_SERIES:
+            kind = KIND_OVERTIME
+    elif series.startswith("KXNFL"):
+        sport = "nfl"
+        if series in _NFL_Q_TOTAL:
+            kind, period = KIND_QUARTER_TOTAL, _NFL_Q_TOTAL[series]
+        elif series in _NFL_Q_WIN:
+            kind, period = KIND_QUARTER_WINNER, _NFL_Q_WIN[series]
+        elif series in _NFL_Q_SPREAD:
+            kind, period = KIND_QUARTER_SPREAD, _NFL_Q_SPREAD[series]
+        elif series == NFL_GAME_WINNER_SERIES:
+            kind = KIND_GAME_WINNER
+        elif series == NFL_GAME_SPREAD_SERIES:
+            kind = KIND_GAME_SPREAD
+        elif series == NFL_GAME_TOTAL_SERIES:
+            kind = KIND_GAME_TOTAL
+        elif series == NFL_TEAM_TOTAL_SERIES:
+            kind = KIND_TEAM_TOTAL
+    intent = BetIntent(
+        kind=kind,
+        side=bet_side,
+        sport=sport,
+        period=period,
+        team=team,
+        floor=floor,
+        label=str(reason or ""),
+        source_id=ticker,
+    )
+    if not intent.label:
+        intent = BetIntent(
+            kind=intent.kind,
+            side=intent.side,
+            sport=intent.sport,
+            period=intent.period,
+            team=intent.team,
+            floor=intent.floor,
+            label=intent_label(intent),
+            source_id=intent.source_id,
+        )
+    return intent
