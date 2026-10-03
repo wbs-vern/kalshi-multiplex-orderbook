@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from kalshi_sports_trader import (
     MarketRow,
     format_draft_lines,
+    format_startup_lines,
     handle_prompt_line,
     make_headless_state,
     polymarket_hit_lines,
@@ -293,7 +294,20 @@ class TestPolymarketVenue(unittest.TestCase):
                 args=ns,
             )
             state.script_mode = False
-            handle_prompt_line(state, "fl g")
+            ns.venue_slugs = {
+                "kalshi": "kxnhlgame-26oct01flasj",
+                "polymarket": "nhl-fla-sj-2026-10-01",
+            }
+            header = "\n".join(format_startup_lines(state))
+            self.assertIn("<kalshi>", header)
+            self.assertIn("<polymarket>", header)
+            self.assertIn("nhl-fla-sj-2026-10-01", header)
+            armed = handle_prompt_line(state, "fl g")
+            ready = "\n".join(armed)
+            self.assertIn("READY 2", ready)
+            self.assertIn("<kalshi>", ready)
+            self.assertIn("<polymarket>", ready)
+            self.assertIn("fla-sj-p1-over-05", ready)
             sent = handle_prompt_line(state, "")
             blob = "\n".join(sent)
             self.assertIn("POLYMARKET", blob)

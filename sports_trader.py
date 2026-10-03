@@ -67,6 +67,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from sports_engine.banner import load_banner
 from sports_engine.intents import infer_intent
+from sports_engine.models import BetSide
 from sports_engine.venues.polymarket import (
     PolymarketVenue,
     classify_polymarket_market,
@@ -4364,6 +4365,33 @@ NHL prompt  (no market list, no /)
 """.strip()
 
 
+def format_startup_lines(state: BrowserState) -> list[str]:
+    args = state.args
+    names = parse_backend_names(getattr(args, "backend", "kalshi"))
+    slugs = dict(getattr(args, "venue_slugs", None) or {})
+    live_raw = "LIVE" if getattr(args, "live", False) else "dry-run"
+    live = paint(args, "live" if live_raw == "LIVE" else "dry", live_raw)
+    lines: list[str] = []
+    if "kalshi" in names:
+        ident = slugs.get("kalshi") or f"{state.seed_series}-{state.game_code}"
+        n = len(state.rows)
+        body = paint(args, "muted", f"{ident}  {n} markets")
+        tag = paint(args, "venue_kalshi", "<kalshi>")
+        lines.append(f"{body}  {tag}  {live}")
+    if "polymarket" in names:
+        ident = slugs.get("polymarket") or "polymarket"
+        n = len(getattr(state.polymarket, "markets", None) or [])
+        body = paint(args, "muted", f"{ident}  {n} markets")
+        tag = paint(args, "venue_polymarket", "<polymarket>")
+        poly_live = paint(args, "dry", "dry-run")
+        lines.append(f"{body}  {tag}  {poly_live}")
+    if not lines:
+        lines.append(
+            f"{paint(args, 'muted', f'{state.seed_series}-{state.game_code}  {len(state.rows)} markets')}  {live}"
+        )
+    return lines
+
+
 def format_game_stats(state: BrowserState) -> str:
     if state.session is None:
         return state.game_code
@@ -4423,6 +4451,47 @@ def _draft_legs(state: BrowserState) -> list[dict[str, Any]]:
     return out
 
 
+def preview_venue_legs(state: BrowserState) -> list[dict[str, Any]]:
+    names = parse_backend_names(getattr(state.args, "backend", "kalshi"))
+    base = _draft_legs(state)
+    if "polymarket" not in names:
+        return [{**leg, "venue": "kalshi"} for leg in base]
+    if names == ("polymarket",):
+        return [{**leg, "venue": "polymarket"} for leg in base]
+    out: list[dict[str, Any]] = []
+    poly = state.polymarket
+    for leg in base:
+        out.append({**leg, "venue": "kalshi"})
+        row = next(
+            (r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()),
+            None,
+        )
+        if row is None or poly is None:
+            continue
+        side = BetSide.YES if str(leg["side"]).upper() == "YES" else BetSide.NO
+        intent = infer_intent(
+            row,
+            side,
+            game_code=state.game_code,
+            reason=str(leg["reason"] or ""),
+        )
+        if intent is None:
+            continue
+        resolved = poly.resolve(intent)
+        if resolved is None:
+            continue
+        out.append(
+            {
+                "side": leg["side"],
+                "ticker": resolved.market_id,
+                "reason": leg["reason"],
+                "title": resolved.title or leg.get("title") or "",
+                "venue": "polymarket",
+            }
+        )
+    return out
+
+
 def venue_for_leg(state: BrowserState, ticker: str, row: MarketRow | None) -> str:
     names = parse_backend_names(getattr(state.args, "backend", "kalshi"))
     raw = getattr(row, "raw", None) if row is not None else None
@@ -4439,13 +4508,16 @@ def venue_for_leg(state: BrowserState, ticker: str, row: MarketRow | None) -> st
 
 
 def format_draft_lines(state: BrowserState) -> list[str]:
-    legs = _draft_legs(state)
+    legs = preview_venue_legs(state)
     args = state.args
     lines = [paint(args, "ready", f"READY {len(legs)}")]
     for leg in legs:
         label = leg["reason"] or leg["title"] or leg["ticker"]
-        row = next((r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()), None)
-        venue = venue_for_leg(state, str(leg["ticker"]), row)
+        venue = str(leg.get("venue") or venue_for_leg(
+            state,
+            str(leg["ticker"]),
+            next((r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()), None),
+        ))
         body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
         tag = paint(args, f"venue_{venue}", f"<{venue}>")
         lines.append(f"{body}  {tag}")
@@ -4738,7 +4810,6 @@ def run_college_prompt(
         category="all",
     )
     attach_venues(state)
-    live = "LIVE" if getattr(args, "live", False) else "dry-run"
     args._echo_orders = True
     color_mode = str(getattr(args, "color", "auto") or "auto").lower()
     if color_mode in {"never", "off", "no"} or str(getattr(args, "palette", "cool")).lower() in {"off", "mono", "none"}:
@@ -4755,10 +4826,8 @@ def run_college_prompt(
     banner = load_banner(banner_name)
     if banner:
         print(banner)
-    print(
-        f"{paint(args, 'muted', f'{seed_series}-{game_code}  {len(rows)} markets')}  "
-        f"{paint(args, 'live' if live == 'LIVE' else 'dry', live)}"
-    )
+    for line in format_startup_lines(state):
+        print(line)
     print(paint(args, "hint", "type a command (h help) · empty Enter sends"))
     load_name = getattr(args, "load_save", None)
     if load_name:
