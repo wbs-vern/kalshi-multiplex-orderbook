@@ -4346,15 +4346,32 @@ def _draft_legs(state: BrowserState) -> list[dict[str, Any]]:
     return out
 
 
+def venue_for_leg(state: BrowserState, ticker: str, row: MarketRow | None) -> str:
+    names = parse_backend_names(getattr(state.args, "backend", "kalshi"))
+    raw = getattr(row, "raw", None) if row is not None else None
+    if isinstance(raw, dict) and (raw.get("sportsMarketType") or raw.get("marketSides")):
+        return "polymarket"
+    tok = str(ticker or "").lower()
+    if tok.startswith("tsc-") or looks_polymarket_game(tok):
+        return "polymarket"
+    if names == ("polymarket",):
+        return "polymarket"
+    if "kalshi" in names:
+        return "kalshi"
+    return names[0] if names else "kalshi"
+
+
 def format_draft_lines(state: BrowserState) -> list[str]:
     legs = _draft_legs(state)
     args = state.args
     lines = [paint(args, "ready", f"READY {len(legs)}")]
     for leg in legs:
         label = leg["reason"] or leg["title"] or leg["ticker"]
-        lines.append(
-            paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
-        )
+        row = next((r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()), None)
+        venue = venue_for_leg(state, str(leg["ticker"]), row)
+        body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
+        tag = paint(args, f"venue_{venue}", f"<{venue}>")
+        lines.append(f"{body}  {tag}")
     if not legs:
         lines.append(paint(args, "muted", "  (nothing to send)"))
     lines.append(paint(args, "hint", "empty Enter sends · c cancels"))
