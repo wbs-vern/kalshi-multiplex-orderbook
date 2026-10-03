@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ from kalshi_sports_trader import (
     format_draft_lines,
     handle_prompt_line,
     make_headless_state,
+    print_discovery_text,
 )
 from sports_engine.intents import (
     KIND_FIRST_10,
@@ -82,6 +85,47 @@ class TestVenueSlugs(unittest.TestCase):
     def test_slug_count_must_match(self) -> None:
         with self.assertRaises(ValueError):
             pair_venue_slugs(("kalshi", "polymarket"), ("only-one",), None)
+
+    def test_list_shows_both_venues(self) -> None:
+        kalshi = [
+            MarketRow(
+                ticker="KXNHLGAME-26OCT04FLAANA-FLA",
+                title="Florida wins",
+                event_ticker="KXNHLGAME-26OCT04FLAANA",
+                series_ticker="KXNHLGAME",
+                status="active",
+            )
+        ]
+        poly = [
+            MarketRow(
+                ticker="tsc-nhl-fla-ana-2026-10-04-tt-fla-0pt5",
+                title="FLA over 0.5 goals",
+                event_ticker="nhl-fla-ana-2026-10-04",
+                series_ticker="KXNHLTEAMTOTAL",
+                status="MARKET_STATUS_OPEN",
+            )
+        ]
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            print_discovery_text(
+                seed_series="KXNHLGAME",
+                game_code="26OCT04FLAANA",
+                rows=kalshi,
+                hits={"KXNHLGAME": 1},
+                errors=[],
+                elapsed=0.1,
+                poly_rows=poly,
+                backends=("kalshi", "polymarket"),
+                venue_slugs={
+                    "kalshi": "kxnhlgame-26oct04flaana",
+                    "polymarket": "nhl-fla-ana-2026-10-04",
+                },
+            )
+        text = buf.getvalue()
+        self.assertIn("POLYMARKET  1 markets", text)
+        self.assertIn("<polymarket>", text)
+        self.assertIn("tsc-nhl-fla-ana-2026-10-04-tt-fla-0pt5", text)
+        self.assertIn("slug.polymarket=nhl-fla-ana-2026-10-04", text)
 
 
 class TestIntents(unittest.TestCase):

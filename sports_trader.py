@@ -60,7 +60,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
@@ -891,17 +891,20 @@ def discover_game_markets(
     return rows, hits, errors
 
 
-def format_row(row: MarketRow) -> str:
+def format_row(row: MarketRow, venue: str | None = None) -> str:
     title = row.title or row.yes_sub_title or ""
     extra = ""
     if row.yes_sub_title and row.yes_sub_title not in title:
         extra = f" | yes={row.yes_sub_title}"
-    return (
+    line = (
         f"{row.ticker:<48}  "
         f"{(row.status or '-'):<8}  "
         f"{row.series_ticker:<18}  "
         f"{title}{extra}"
     )
+    if venue:
+        return f"{line}  <{venue}>"
+    return line
 
 
 def fmt_cents(v: int | None) -> str:
@@ -2398,6 +2401,15 @@ def as_hit_counts(hits: Any, rows: list[MarketRow] | None = None) -> dict[str, i
     return {}
 
 
+def _print_market_table(rows: list[MarketRow], venue: str | None = None) -> None:
+    print(f"{'TICKER':<48}  {'STATUS':<8}  {'SERIES':<18}  TITLE")
+    print("-" * 120)
+    for row in rows:
+        print(format_row(row, venue=venue))
+    if not rows:
+        print("(no markets)")
+
+
 def print_discovery_text(
     *,
     seed_series: str,
@@ -2406,23 +2418,49 @@ def print_discovery_text(
     hits: Any,
     errors: list[str],
     elapsed: float,
+    poly_rows: list[MarketRow] | None = None,
+    backends: Sequence[str] | None = None,
+    venue_slugs: dict[str, str] | None = None,
 ) -> None:
     counts = as_hit_counts(hits, rows)
+    names = tuple(backends or ())
+    slugs = dict(venue_slugs or {})
+    poly_rows = list(poly_rows or [])
+    dual = "kalshi" in names and "polymarket" in names
     print(f"Game: {seed_series}-{game_code}")
-    print(
-        f"Markets: {len(rows)}  series_hits: {len(counts)}  "
-        f"errors: {len(errors)}  elapsed: {elapsed:.1f}s"
-    )
+    if names:
+        print("backends: " + ",".join(names))
+    for venue, slug in slugs.items():
+        print(f"slug.{venue}={slug}")
+    if dual:
+        print(
+            f"Kalshi markets: {len(rows)}  Polymarket markets: {len(poly_rows)}  "
+            f"errors: {len(errors)}  elapsed: {elapsed:.1f}s"
+        )
+    else:
+        print(
+            f"Markets: {len(rows)}  series_hits: {len(counts)}  "
+            f"errors: {len(errors)}  elapsed: {elapsed:.1f}s"
+        )
     print("")
-    if counts:
+    if counts and not dual:
         print("Coverage by series:")
         for series, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
             print(f"  {series:<24} {n:4d}")
         print("")
-    print(f"{'TICKER':<48}  {'STATUS':<8}  {'SERIES':<18}  TITLE")
-    print("-" * 120)
-    for row in rows:
-        print(format_row(row))
+    if dual:
+        print(f"KALSHI  {len(rows)} markets")
+        if counts:
+            for series, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                print(f"  {series:<24} {n:4d}")
+            print("")
+        _print_market_table(rows, venue="kalshi")
+        print("")
+        print(f"POLYMARKET  {len(poly_rows)} markets")
+        _print_market_table(poly_rows, venue="polymarket")
+    else:
+        venue = names[0] if len(names) == 1 else None
+        _print_market_table(rows, venue=venue)
     if errors:
         print("")
         print(f"Errors ({len(errors)}):")
@@ -5663,8 +5701,15 @@ def main(argv: list[str] | None = None) -> int:
                 f"{event.get('title') or poly_code}"
             )
     elapsed = time.time() - t0
+    poly_rows: list[MarketRow] = []
+    poly_event = getattr(args, "_polymarket_event", None)
+    if isinstance(poly_event, dict):
+        sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+        poly_rows = rows_from_polymarket_event(poly_event, sport=sport)
+    elif names == ("polymarket",):
+        poly_rows = list(rows or [])
 
-    if not rows:
+    if not rows and not poly_rows:
         eprint("no markets found")
         # still print empty discovery for list mode
         if args.json and not args.browse and not args.watch:
@@ -5686,10 +5731,13 @@ def main(argv: list[str] | None = None) -> int:
             print_discovery_text(
                 seed_series=seed_series,
                 game_code=game_code,
-                rows=rows,
+                rows=rows or [],
                 hits=hits,
                 errors=errors,
                 elapsed=elapsed,
+                poly_rows=poly_rows,
+                backends=names,
+                venue_slugs=venue_slugs,
             )
         return 1
 
@@ -5714,7 +5762,8 @@ def main(argv: list[str] | None = None) -> int:
         and not args.watch
         and not args.json
     ):
-        print(f"{len(rows)} markets → {cache_path}")
+        extra = f" + {len(poly_rows)} Polymarket" if poly_rows else ""
+        print(f"{len(rows)} markets{extra} → {cache_path}")
         return 0
 
     if args.browse:
@@ -5761,6 +5810,9 @@ def main(argv: list[str] | None = None) -> int:
             "api_host": args.api_host,
             "ws_url": args.ws_url,
             "market_count": len(rows),
+            "polymarket_market_count": len(poly_rows),
+            "backends": list(names),
+            "venue_slugs": venue_slugs,
             "series_hits": hits,
             "errors": errors,
             "elapsed_seconds": round(elapsed, 3),
@@ -5777,6 +5829,16 @@ def main(argv: list[str] | None = None) -> int:
                 }
                 for r in rows
             ],
+            "polymarket_markets": [
+                {
+                    "ticker": r.ticker,
+                    "title": r.title,
+                    "event_ticker": r.event_ticker,
+                    "series_ticker": r.series_ticker,
+                    "status": r.status,
+                }
+                for r in poly_rows
+            ],
         }
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -5787,6 +5849,9 @@ def main(argv: list[str] | None = None) -> int:
             hits=hits,
             errors=errors,
             elapsed=elapsed,
+            poly_rows=poly_rows,
+            backends=names,
+            venue_slugs=venue_slugs,
         )
 
     if args.watch:
