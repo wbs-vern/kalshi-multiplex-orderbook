@@ -291,6 +291,7 @@ class TestPolymarketVenue(unittest.TestCase):
             sent = handle_prompt_line(state, "")
             blob = "\n".join(sent)
             self.assertIn("POLYMARKET", blob)
+            self.assertIn("KALSHI DRY-RUN", blob)
             self.assertTrue(
                 "POLYMARKET DRY-RUN" in blob or "POLYMARKET SKIPPED" in blob
             )

@@ -921,6 +921,14 @@ def clamp_price_cents(cents: int) -> int:
     return max(1, min(99, int(cents)))
 
 
+def with_kalshi(msg: str) -> str:
+    text = str(msg or "")
+    head = text.split(" ", 1)[0].upper()
+    if head in {"KALSHI", "POLYMARKET"}:
+        return text
+    return f"KALSHI {text}"
+
+
 def _echo_order(args: argparse.Namespace, line: str) -> None:
     """Immediate stdout, like broadcast ORDER SUBMITTING / ORDER STATUS."""
     if bool(getattr(args, "_echo_orders", False)):
@@ -1263,12 +1271,12 @@ def buy_yes_for_market(
 
     mode = "LIVE" if args.live else "DRY-RUN"
     if brute:
-        summary = (
+        summary = with_kalshi(
             f"{mode} BUY YES {row.ticker} count={count} "
             f"brute-force limit={fmt_cents(limit_cents)} tif={legacy['time_in_force']}"
         )
     else:
-        summary = (
+        summary = with_kalshi(
             f"{mode} BUY YES {row.ticker} count={count} "
             f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)} "
             f"slip=+{slip}c tif={legacy['time_in_force']}"
@@ -1329,12 +1337,14 @@ def buy_yes_for_market(
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
     fill = _fill_text(info, count)
     if ok:
-        msg = (
+        msg = with_kalshi(
             f"LIVE SENT HTTP={http_status} BUY YES {row.ticker} count={count} "
             f"limit={fmt_cents(limit_cents)}{fill}"
         )
     else:
-        msg = f"LIVE REJECT BUY YES {row.ticker} http={http_status}{fill}"
+        msg = with_kalshi(
+            f"LIVE REJECT BUY YES {row.ticker} http={http_status}{fill}"
+        )
     ORDER_LOG.record(
         msg,
         kind="order_response",
@@ -1396,12 +1406,12 @@ def buy_no_for_market(
         return False, f"ORDER ERROR payload: {exc}"
     mode = "LIVE" if args.live else "DRY-RUN"
     if brute:
-        summary = (
+        summary = with_kalshi(
             f"{mode} BUY NO {row.ticker} count={count} "
             f"brute-force limit={fmt_cents(limit_cents)}"
         )
     else:
-        summary = (
+        summary = with_kalshi(
             f"{mode} BUY NO {row.ticker} count={count} "
             f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}"
         )
@@ -1445,7 +1455,7 @@ def buy_no_for_market(
     http_status = info.get("http_status")
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
     fill = _fill_text(info, count)
-    msg = (
+    msg = with_kalshi(
         f"LIVE SENT HTTP={http_status} BUY NO {row.ticker} count={count} "
         f"limit={fmt_cents(limit_cents)}{fill}"
         if ok
@@ -1965,7 +1975,7 @@ def sell_yes_for_position(
 
     mode = "LIVE" if args.live else "DRY-RUN"
     # Explicit action text so the operator never confuses buy vs sell.
-    summary = (
+    summary = with_kalshi(
         f"{mode} SELL YES (EXIT ALL x{count}) {ticker} "
         f"bid={fmt_cents(bid)} limit={fmt_cents(limit_cents)} "
         f"slip=-{slip}c reduce_only tif={legacy['time_in_force']}"
@@ -2016,13 +2026,13 @@ def sell_yes_for_position(
     ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
     fill = _fill_text(info, count)
     if ok:
-        msg = (
+        msg = with_kalshi(
             f"LIVE SENT HTTP={http_status} SELL YES (EXIT x{count}) {ticker} "
             f"limit={fmt_cents(limit_cents)}{fill}"
         )
         SESSION_BETS.mark_sold(ticker, count)
     else:
-        msg = f"LIVE REJECT SELL YES {ticker} http={http_status}{fill}"
+        msg = with_kalshi(f"LIVE REJECT SELL YES {ticker} http={http_status}{fill}")
     ORDER_LOG.record(
         msg,
         kind="sell_response",
@@ -2068,7 +2078,9 @@ def sell_no_for_position(
     except Exception as extra:  # noqa: BLE001
         return False, f"SELL ERROR payload: {extra}"
     mode = "LIVE" if args.live else "DRY-RUN"
-    summary = f"{mode} SELL NO {ticker} count={count} bid={fmt_cents(bid)} limit={fmt_cents(limit_cents)}"
+    summary = with_kalshi(
+        f"{mode} SELL NO {ticker} count={count} bid={fmt_cents(bid)} limit={fmt_cents(limit_cents)}"
+    )
     _echo_order(args, f"ORDER SUBMITTING: {summary}")
     if not args.live:
         SESSION_BETS.mark_sold(ticker, count, side="no")
@@ -2092,10 +2104,12 @@ def sell_no_for_position(
     fill = _fill_text(info, count)
     if ok:
         SESSION_BETS.mark_sold(ticker, count, side="no")
-        msg = f"LIVE SENT HTTP={http_status} SELL NO {ticker} count={count}{fill}"
+        msg = with_kalshi(
+            f"LIVE SENT HTTP={http_status} SELL NO {ticker} count={count}{fill}"
+        )
         _echo_order(args, f"ORDER STATUS: {msg}")
         return True, msg
-    msg = f"LIVE REJECT SELL NO {ticker} http={http_status}{fill}"
+    msg = with_kalshi(f"LIVE REJECT SELL NO {ticker} http={http_status}{fill}")
     _echo_order(args, f"ORDER STATUS: {msg}")
     return False, msg
 
@@ -3281,7 +3295,9 @@ def confirm_td_draft(state: BrowserState) -> None:
                 if side == "no":
                     ask = quote.no_ask if quote is not None else None
                 if ask is None and not live and not brute:
-                    note = f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)"
+                    note = with_kalshi(
+                        f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)"
+                    )
                     SESSION_BETS.record_buy(
                         ticker=row.ticker,
                         title=row.title or row.yes_sub_title or "",
