@@ -1,0 +1,412 @@
+"""Polymarket US venue. Discovery + mapping only; orders are always dry-run."""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..intents import (
+    KIND_FIRST_10,
+    KIND_GAME_SPREAD,
+    KIND_GAME_TOTAL,
+    KIND_GAME_WINNER,
+    KIND_OVERTIME,
+    KIND_PERIOD_SPREAD,
+    KIND_PERIOD_TOTAL,
+    KIND_PERIOD_WINNER,
+    KIND_QUARTER_SPREAD,
+    KIND_QUARTER_TOTAL,
+    KIND_QUARTER_WINNER,
+    KIND_TEAM_TOTAL,
+    BetIntent,
+)
+from ..catalog import (
+    NHL_GAME_SPREAD_SERIES,
+    NHL_GAME_TOTAL_SERIES,
+    NHL_GAME_WINNER_SERIES,
+    NHL_OT_SERIES,
+    NHL_P_SPREAD_SERIES,
+    NHL_P_TOTAL_SERIES,
+    NHL_P_WINNER_SERIES,
+    NHL_TEAM_TOTAL_SERIES,
+)
+from ..models import BetSide
+from .base import ResolvedMarket, VenueResult
+
+POLYMARKET_HOST = "https://gateway.polymarket.us"
+POLY_LEAGUES = {"nhl", "nfl", "nba", "mlb", "ncaaf", "ncaab", "cfb"}
+SEED_FOR_LEAGUE = {
+    "nhl": "KXNHLGAME",
+    "nfl": "KXNFLGAME",
+    "ncaaf": "KXNCAAFGAME",
+    "cfb": "KXNCAAFGAME",
+}
+HOCKEY_TYPE_MAP = {
+    "hockey_team_first_period_total": (KIND_PERIOD_TOTAL, 1),
+    "hockey_team_second_period_total": (KIND_PERIOD_TOTAL, 2),
+    "hockey_team_third_period_total": (KIND_PERIOD_TOTAL, 3),
+    "hockey_team_first_period_winner": (KIND_PERIOD_WINNER, 1),
+    "hockey_team_second_period_winner": (KIND_PERIOD_WINNER, 2),
+    "hockey_team_third_period_winner": (KIND_PERIOD_WINNER, 3),
+    "hockey_team_first_period_spread": (KIND_PERIOD_SPREAD, 1),
+    "hockey_team_second_period_spread": (KIND_PERIOD_SPREAD, 2),
+    "hockey_team_third_period_spread": (KIND_PERIOD_SPREAD, 3),
+    "hockey_team_full_game_winner": (KIND_GAME_WINNER, None),
+    "hockey_team_regulation_winner": (KIND_GAME_WINNER, None),
+    "hockey_team_full_game_spread": (KIND_GAME_SPREAD, None),
+    "hockey_team_full_game_total": (KIND_GAME_TOTAL, None),
+    "hockey_team_total_goals": (KIND_TEAM_TOTAL, None),
+    "hockey_game_overtime": (KIND_OVERTIME, None),
+}
+_PERIOD_RE = re.compile(
+    r"\b(?:(?:1st|first|p\s*1|period\s*1)|(?:2nd|second|p\s*2|period\s*2)|"
+    r"(?:3rd|third|p\s*3|period\s*3)|(?:4th|fourth|q\s*4|quarter\s*4))\b",
+    re.I,
+)
+_OVER_RE = re.compile(r"\bover\s+(\d+(?:\.\d+)?)\b", re.I)
+_SPREAD_RE = re.compile(r"\b(?:by\s+)?(\d+(?:\.\d+)?)\+?\b")
+
+
+@dataclass
+class PolymarketMarket:
+    slug: str
+    question: str
+    sport: str = ""
+    kind: str = ""
+    period: int | None = None
+    team: str | None = None
+    floor: float | None = None
+    title: str = ""
+    sports_type: str = ""
+    line: float | None = None
+    raw: dict[str, Any] | None = None
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+def _period_from_text(text: str) -> int | None:
+    blob = _norm(text)
+    if any(tok in blob for tok in ("1st", "first", "p 1", "period 1", "q 1", "quarter 1")):
+        return 1
+    if any(tok in blob for tok in ("2nd", "second", "p 2", "period 2", "q 2", "quarter 2")):
+        return 2
+    if any(tok in blob for tok in ("3rd", "third", "p 3", "period 3", "q 3", "quarter 3")):
+        return 3
+    if any(tok in blob for tok in ("4th", "fourth", "p 4", "period 4", "q 4", "quarter 4")):
+        return 4
+    return None
+
+
+def looks_polymarket_game(raw: str) -> bool:
+    text = str(raw or "").strip().lower()
+    if not text:
+        return False
+    if "polymarket" in text:
+        return True
+    if text.startswith("kx"):
+        return False
+    slug = text.rstrip("/").rsplit("/", 1)[-1]
+    head = slug.split("-")[0]
+    if head not in POLY_LEAGUES:
+        return False
+    return bool(re.search(r"\d{4}-\d{2}-\d{2}", slug) or len(slug.split("-")) >= 3)
+
+
+def parse_polymarket_game(raw: str) -> tuple[str, str]:
+    text = str(raw or "").strip().strip('"').strip("'")
+    if "://" in text:
+        text = urllib.parse.urlparse(text).path
+    slug = text.strip("/").rsplit("/", 1)[-1].lower()
+    league = slug.split("-")[0]
+    seed = SEED_FOR_LEAGUE.get(league, league.upper())
+    return seed, slug
+
+
+def _team_from_sides(raw: dict[str, Any]) -> str | None:
+    for side in raw.get("marketSides") or []:
+        if not isinstance(side, dict):
+            continue
+        team = side.get("team")
+        if not isinstance(team, dict):
+            continue
+        abbr = team.get("displayAbbreviation") or team.get("abbreviation")
+        if abbr:
+            return str(abbr).upper()
+    return None
+
+
+def _team_from_text(text: str, aliases: dict[str, tuple[str, ...]]) -> str | None:
+    blob = _norm(text)
+    hits = [code for code, names in aliases.items() if any(name in blob for name in names)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def classify_polymarket_market(
+    raw: dict[str, Any],
+    *,
+    sport: str = "",
+    team_aliases: dict[str, tuple[str, ...]] | None = None,
+) -> PolymarketMarket:
+    question = str(raw.get("question") or raw.get("title") or raw.get("titleShort") or "")
+    title = str(raw.get("title") or raw.get("titleShort") or question)
+    slug = str(raw.get("slug") or raw.get("id") or "")
+    sports_type = str(raw.get("sportsMarketType") or raw.get("marketType") or "").lower()
+    line_raw = raw.get("line")
+    try:
+        line = float(line_raw) if line_raw is not None and line_raw != "" else None
+    except (TypeError, ValueError):
+        line = None
+    blob = _norm(question + " " + title)
+    period = _period_from_text(blob)
+    aliases = team_aliases or {}
+    team = _team_from_sides(raw) or _team_from_text(blob, aliases)
+    kind = ""
+    floor = line
+    mapped = HOCKEY_TYPE_MAP.get(sports_type)
+    if mapped:
+        kind, mapped_period = mapped
+        if mapped_period is not None:
+            period = mapped_period
+        return PolymarketMarket(
+            slug=slug,
+            question=question,
+            sport=sport or "nhl",
+            kind=kind,
+            period=period,
+            team=team,
+            floor=floor,
+            title=title,
+            sports_type=sports_type,
+            line=line,
+            raw=raw,
+        )
+    if "first 10" in blob or "first ten" in blob or "f10" in blob:
+        kind = KIND_FIRST_10
+    elif "overtime" in blob or blob.endswith(" ot") or " ot " in f" {blob} ":
+        kind = KIND_OVERTIME
+    elif sports_type in {"totals", "total"} or " over " in f" {blob} ":
+        over = _OVER_RE.search(question) or _OVER_RE.search(title)
+        if over and floor is None:
+            floor = float(over.group(1))
+        if period is not None and "team" not in blob:
+            kind = KIND_PERIOD_TOTAL if sport == "nhl" else KIND_QUARTER_TOTAL
+        elif team and "team" in blob:
+            kind = KIND_TEAM_TOTAL
+        else:
+            kind = KIND_GAME_TOTAL
+    elif sports_type in {"spreads", "spread"} or "spread" in blob or " by " in blob:
+        if period is not None:
+            kind = KIND_PERIOD_SPREAD if sport == "nhl" else KIND_QUARTER_SPREAD
+        else:
+            kind = KIND_GAME_SPREAD
+        if floor is None:
+            hit = _SPREAD_RE.search(question)
+            if hit:
+                floor = float(hit.group(1))
+    elif sports_type in {"moneyline", "winner"} or "win" in blob:
+        if "tie" in blob:
+            team = team or "TIE"
+        if period is not None:
+            kind = KIND_PERIOD_WINNER if sport == "nhl" else KIND_QUARTER_WINNER
+        else:
+            kind = KIND_GAME_WINNER
+    return PolymarketMarket(
+        slug=slug,
+        question=question,
+        sport=sport,
+        kind=kind,
+        period=period,
+        team=team,
+        floor=floor,
+        title=title,
+        sports_type=sports_type,
+        line=line,
+        raw=raw,
+    )
+
+
+def _floor_close(a: float | None, b: float | None) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return abs(float(a) - float(b)) < 1e-6
+
+
+def markets_from_payload(
+    data: Any,
+    *,
+    sport: str = "",
+    team_aliases: dict[str, tuple[str, ...]] | None = None,
+) -> list[PolymarketMarket]:
+    events: list[Any] = []
+    if isinstance(data, dict):
+        events = list(data.get("events") or data.get("markets") or [])
+        if not events and isinstance(data.get("market"), dict):
+            events = [data]
+    elif isinstance(data, list):
+        events = data
+    out: list[PolymarketMarket] = []
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        nested = item.get("markets")
+        if isinstance(nested, list):
+            for market in nested:
+                if isinstance(market, dict):
+                    out.append(
+                        classify_polymarket_market(
+                            market, sport=sport, team_aliases=team_aliases
+                        )
+                    )
+        elif item.get("question") or item.get("slug") or item.get("sportsMarketType"):
+            out.append(
+                classify_polymarket_market(item, sport=sport, team_aliases=team_aliases)
+            )
+    return out
+
+
+def series_for_market(market: PolymarketMarket) -> str:
+    if market.kind == KIND_PERIOD_TOTAL and market.period:
+        return NHL_P_TOTAL_SERIES.get(int(market.period), "")
+    if market.kind == KIND_PERIOD_WINNER and market.period:
+        return NHL_P_WINNER_SERIES.get(int(market.period), "")
+    if market.kind == KIND_PERIOD_SPREAD and market.period:
+        return NHL_P_SPREAD_SERIES.get(int(market.period), "")
+    if market.kind == KIND_GAME_WINNER:
+        return NHL_GAME_WINNER_SERIES
+    if market.kind == KIND_GAME_SPREAD:
+        return NHL_GAME_SPREAD_SERIES
+    if market.kind == KIND_GAME_TOTAL:
+        return NHL_GAME_TOTAL_SERIES
+    if market.kind == KIND_TEAM_TOTAL:
+        return NHL_TEAM_TOTAL_SERIES
+    if market.kind == KIND_OVERTIME:
+        return NHL_OT_SERIES
+    return "POLYMARKET"
+
+
+class PolymarketVenue:
+    name = "polymarket"
+    dry_run_only = True
+    host = POLYMARKET_HOST
+
+    def __init__(
+        self,
+        markets: list[PolymarketMarket] | None = None,
+        *,
+        sport: str = "",
+        team_aliases: dict[str, tuple[str, ...]] | None = None,
+    ) -> None:
+        self.markets = list(markets or [])
+        self.sport = sport
+        self.team_aliases = team_aliases or {}
+
+    def load_event(self, event: dict[str, Any]) -> None:
+        self.markets = markets_from_payload(
+            {"markets": list(event.get("markets") or [])},
+            sport=self.sport,
+            team_aliases=self.team_aliases,
+        )
+
+    def load_json(self, path: str | Path) -> None:
+        blob = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.markets = markets_from_payload(
+            blob, sport=self.sport, team_aliases=self.team_aliases
+        )
+
+    def fetch_league_events(self, league_slug: str, *, timeout_s: float = 8.0) -> None:
+        url = f"{self.host}/v2/leagues/{league_slug}/events?limit=200"
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            return
+        self.markets.extend(
+            markets_from_payload(data, sport=self.sport, team_aliases=self.team_aliases)
+        )
+
+    def resolve(self, intent: BetIntent) -> ResolvedMarket | None:
+        sport = intent.sport or self.sport
+        for market in self.markets:
+            if sport and market.sport and market.sport != sport:
+                continue
+            if not market.kind or market.kind != intent.kind:
+                continue
+            if intent.period is not None and market.period not in {intent.period, None}:
+                if market.period != intent.period:
+                    continue
+            if intent.period is not None and market.period is not None and market.period != intent.period:
+                continue
+            if intent.kind in {
+                KIND_PERIOD_WINNER,
+                KIND_QUARTER_WINNER,
+                KIND_GAME_WINNER,
+                KIND_PERIOD_SPREAD,
+                KIND_QUARTER_SPREAD,
+                KIND_GAME_SPREAD,
+                KIND_TEAM_TOTAL,
+            }:
+                if intent.team and market.team and str(market.team).upper() != str(intent.team).upper():
+                    continue
+            if intent.kind in {
+                KIND_PERIOD_TOTAL,
+                KIND_QUARTER_TOTAL,
+                KIND_GAME_TOTAL,
+                KIND_TEAM_TOTAL,
+                KIND_PERIOD_SPREAD,
+                KIND_QUARTER_SPREAD,
+                KIND_GAME_SPREAD,
+            }:
+                if not _floor_close(intent.floor, market.floor):
+                    continue
+            return ResolvedMarket(
+                venue=self.name,
+                market_id=market.slug or market.question,
+                title=market.title or market.question,
+                extra={"question": market.question, "line": market.floor},
+            )
+        return None
+
+    def submit(
+        self,
+        intent: BetIntent,
+        market: ResolvedMarket,
+        *,
+        quantity: int,
+        live: bool,
+        context: Any | None = None,
+    ) -> VenueResult:
+        side = intent.side.value.upper()
+        note = (
+            f"POLYMARKET DRY-RUN BUY {side} {market.market_id} "
+            f"qty={quantity} ({intent.label or intent.kind})"
+        )
+        if live:
+            note += " · live ignored (polymarket dry-run only)"
+        return VenueResult(
+            venue=self.name,
+            status="submitted",
+            intent=intent,
+            market_id=market.market_id,
+            note=note,
+            dry_run=True,
+        )
+
+    def skip_missing(self, intent: BetIntent) -> VenueResult:
+        return VenueResult(
+            venue=self.name,
+            status="skipped",
+            intent=intent,
+            note=f"POLYMARKET SKIPPED: no market for {intent.label or intent.kind}",
+            dry_run=True,
+        )
