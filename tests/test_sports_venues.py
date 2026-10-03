@@ -16,6 +16,7 @@ from kalshi_sports_trader import (
     format_draft_lines,
     handle_prompt_line,
     make_headless_state,
+    polymarket_hit_lines,
     print_discovery_text,
 )
 from sports_engine.intents import (
@@ -209,6 +210,11 @@ class TestPolymarketDiscovery(unittest.TestCase):
         self.assertEqual(classified.kind, "team_total")
         self.assertEqual(classified.team, "FLA")
         self.assertEqual(classified.floor, 0.5)
+        hits = polymarket_hit_lines(rows)
+        self.assertEqual(
+            hits,
+            ["hit POLYMARKET hockey_team_total_goals (KXNHLTEAMTOTAL): 1 markets"],
+        )
 
 
 class TestPolymarketVenue(unittest.TestCase):

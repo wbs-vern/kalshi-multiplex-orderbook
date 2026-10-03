@@ -4198,6 +4198,29 @@ def rows_from_polymarket_event(event: dict[str, Any], *, sport: str = "nhl") -> 
     return out
 
 
+def polymarket_hit_lines(rows: list[MarketRow]) -> list[str]:
+    counts: dict[str, int] = {}
+    series_for: dict[str, str] = {}
+    for row in rows:
+        raw = row.raw if isinstance(getattr(row, "raw", None), dict) else {}
+        kind = str(raw.get("sportsMarketType") or row.series_ticker or "market")
+        counts[kind] = counts.get(kind, 0) + 1
+        series_for.setdefault(kind, str(row.series_ticker or ""))
+    lines: list[str] = []
+    for kind, n in counts.items():
+        series = series_for.get(kind) or ""
+        if series and series != kind:
+            lines.append(f"hit POLYMARKET {kind} ({series}): {n} markets")
+        else:
+            lines.append(f"hit POLYMARKET {kind}: {n} markets")
+    return lines
+
+
+def eprint_polymarket_hits(rows: list[MarketRow]) -> None:
+    for line in polymarket_hit_lines(rows):
+        eprint(line)
+
+
 def attach_venues(state: BrowserState) -> None:
     names = parse_backend_names(getattr(state.args, "backend", "kalshi"))
     if "polymarket" not in names:
@@ -5648,6 +5671,7 @@ def main(argv: list[str] | None = None) -> int:
         args._polymarket_event = event
         rows = rows_from_polymarket_event(event, sport=sport)
         hits = series_hit_counts(rows)
+        eprint_polymarket_hits(rows)
         eprint(
             f"loaded {len(rows)} Polymarket markets from {event.get('title') or poly_code}"
         )
@@ -5712,8 +5736,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             args._polymarket_event = event
+            sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+            poly_now = rows_from_polymarket_event(event, sport=sport)
+            eprint_polymarket_hits(poly_now)
             eprint(
-                f"loaded {len(event.get('markets') or [])} Polymarket markets from "
+                f"loaded {len(poly_now)} Polymarket markets from "
                 f"{event.get('title') or poly_code}"
             )
     elapsed = time.time() - t0
