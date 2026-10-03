@@ -30,7 +30,7 @@ from sports_engine.venues.polymarket import (
     parse_polymarket_game,
 )
 from sports_engine.venues.polymarket_client import unwrap_event
-from sports_engine.venues.router import parse_backend_names
+from sports_engine.venues.router import pair_venue_slugs, parse_backend_names
 from sports_trader import parse_game_input, rows_from_polymarket_event
 from tests.test_sports_nhl import args as nhl_args
 from tests.test_sports_nhl import fixture as nhl_fixture
@@ -48,6 +48,40 @@ def _row(ticker, series, title, floor=None, game="26OCT01FLASJ"):
         raw=raw,
         event_ticker=f"{series}-{game}",
     )
+
+
+class TestVenueSlugs(unittest.TestCase):
+    def test_csv_backends_pair_with_slugs(self) -> None:
+        self.assertEqual(
+            parse_backend_names("kalshi, polymarket"),
+            ("kalshi", "polymarket"),
+        )
+        paired = pair_venue_slugs(
+            ("kalshi", "polymarket"),
+            ("kxnhlgame-26oct04flaana", "nhl-fla-ana-2026-10-04"),
+        )
+        self.assertEqual(
+            paired,
+            {
+                "kalshi": "kxnhlgame-26oct04flaana",
+                "polymarket": "nhl-fla-ana-2026-10-04",
+            },
+        )
+
+    def test_positional_kalshi_only(self) -> None:
+        self.assertEqual(
+            pair_venue_slugs(("kalshi",), (), "kxnhlgame-26oct04flaana"),
+            {"kalshi": "kxnhlgame-26oct04flaana"},
+        )
+
+    def test_all_without_slugs_errors(self) -> None:
+        with self.assertRaises(ValueError) as ctx:
+            pair_venue_slugs(("kalshi", "polymarket"), (), "kxnhlgame-26oct04flaana")
+        self.assertIn("--slugs", str(ctx.exception))
+
+    def test_slug_count_must_match(self) -> None:
+        with self.assertRaises(ValueError):
+            pair_venue_slugs(("kalshi", "polymarket"), ("only-one",), None)
 
 
 class TestIntents(unittest.TestCase):

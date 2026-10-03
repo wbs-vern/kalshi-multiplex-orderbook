@@ -7,16 +7,76 @@ from typing import Any, Sequence
 from ..intents import BetIntent
 from .base import Venue, VenueResult
 from .kalshi_venue import KalshiVenue
-from .polymarket import PolymarketVenue
+from .polymarket import PolymarketVenue, looks_polymarket_game
+
+
+def split_csv(value: str | None) -> list[str]:
+    return [p.strip() for p in str(value or "").replace(";", ",").split(",") if p.strip()]
 
 
 def parse_backend_names(value: str | None) -> tuple[str, ...]:
     raw = str(value or "kalshi").strip().lower()
-    if raw in {"all", "both"}:
-        return ("kalshi", "polymarket")
-    if raw in {"kalshi", "polymarket"}:
-        return (raw,)
-    return ("kalshi",)
+    if not raw:
+        return ("kalshi",)
+    parts: list[str] = []
+    for tok in split_csv(raw):
+        tok = tok.lower()
+        if tok in {"all", "both"}:
+            parts.extend(["kalshi", "polymarket"])
+        elif tok in {"kalshi", "polymarket"}:
+            parts.append(tok)
+        else:
+            raise ValueError(
+                f"unknown backend {tok!r} (kalshi, polymarket, all)"
+            )
+    out: list[str] = []
+    for name in parts:
+        if name not in out:
+            out.append(name)
+    return tuple(out) or ("kalshi",)
+
+
+def pair_venue_slugs(
+    backends: Sequence[str],
+    slugs: Sequence[str],
+    positional_game: str | None = None,
+) -> dict[str, str]:
+    """One slug per venue, same order as --backends."""
+    names = [str(n).strip().lower() for n in backends if str(n).strip()]
+    if not names:
+        names = ["kalshi"]
+    slug_list = [str(s).strip() for s in slugs if str(s).strip()]
+    if slug_list:
+        if len(slug_list) != len(names):
+            raise ValueError(
+                f"--slugs ({len(slug_list)}) must match --backends ({len(names)}), "
+                "same order. Example: --backends kalshi,polymarket "
+                "--slugs kxnhlgame-26oct04flaana,nhl-fla-ana-2026-10-04"
+            )
+        return dict(zip(names, slug_list))
+    game = str(positional_game or "").strip()
+    if not game:
+        raise ValueError(
+            "need a game id or --slugs. Multi-venue: "
+            "--backends kalshi,polymarket "
+            "--slugs kxnhlgame-26oct04flaana,nhl-fla-ana-2026-10-04"
+        )
+    if len(names) == 1:
+        return {names[0]: game}
+    out: dict[str, str] = {}
+    poly = looks_polymarket_game(game)
+    for name in names:
+        if name == "polymarket" and poly:
+            out[name] = game
+        elif name == "kalshi" and not poly:
+            out[name] = game
+    if len(out) == len(names):
+        return out
+    raise ValueError(
+        "multi-backend needs a slug per venue: "
+        "--backends kalshi,polymarket "
+        "--slugs kxnhlgame-26oct04flaana,nhl-fla-ana-2026-10-04"
+    )
 
 
 def enabled_venues(

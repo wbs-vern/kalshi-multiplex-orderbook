@@ -75,7 +75,7 @@ from sports_engine.venues.polymarket import (
     series_for_market,
 )
 from sports_engine.venues.polymarket_client import retrieve_event_by_slug
-from sports_engine.venues.router import parse_backend_names
+from sports_engine.venues.router import pair_venue_slugs, parse_backend_names, split_csv
 from sports_engine.game_save import (
     export_session,
     import_session,
@@ -4155,22 +4155,22 @@ def attach_venues(state: BrowserState) -> None:
         st = state.session.state()
         aliases = _team_aliases(st.away, st.home)
     venue = PolymarketVenue(sport=sport, team_aliases=aliases)
+    event = getattr(state.args, "_polymarket_event", None)
     path = getattr(state.args, "polymarket_markets", None)
-    if path:
+    if isinstance(event, dict):
+        venue.load_event(event)
+    elif path:
         try:
             venue.load_json(path)
         except (OSError, ValueError) as exc:
             eprint(f"warning: --polymarket-markets: {exc}")
-    elif any(isinstance(getattr(row, "raw", None), dict) for row in state.rows):
+    else:
         venue.markets = [
             classify_polymarket_market(row.raw, sport=sport, team_aliases=aliases)
             for row in state.rows
             if isinstance(getattr(row, "raw", None), dict)
+            and (row.raw.get("sportsMarketType") or row.raw.get("marketSides"))
         ]
-    elif not state.script_mode:
-        slug = {"nhl": "nhl", "nfl": "nfl"}.get(sport)
-        if slug:
-            venue.fetch_league_events(slug)
     state.polymarket = venue
 
 
@@ -5085,12 +5085,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--backend",
-        default="kalshi",
-        choices=("kalshi", "polymarket", "all"),
+        default=None,
         help=(
-            "Where to execute armed intents: kalshi, polymarket, or all. "
-            "Play commands stay the same. all fans out; a missing venue market "
-            "is skipped, not a hard fail. Polymarket is dry-run only."
+            "Where to execute: kalshi, polymarket, all, or a CSV. "
+            "Play commands stay the same. Missing venue markets skip. "
+            "Polymarket is dry-run only."
+        ),
+    )
+    p.add_argument(
+        "--backends",
+        default=None,
+        help="CSV alias of --backend, e.g. kalshi,polymarket.",
+    )
+    p.add_argument(
+        "--slugs",
+        default=None,
+        help=(
+            "CSV game ids, same order as --backends. Example: "
+            "kxnhlgame-26oct04flaana,nhl-fla-ana-2026-10-04"
         ),
     )
     p.add_argument(
@@ -5187,7 +5199,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     p.add_argument(
         "game",
-        help="Game/event id or URL tail, e.g. kxnflgame-26sep13atlpit",
+        nargs="?",
+        default=None,
+        help=(
+            "Single-venue game id (Kalshi SERIES-GAMECODE or Polymarket slug). "
+            "For both venues use --backends and --slugs instead."
+        ),
     )
     p.add_argument(
         "--host",
@@ -5434,7 +5451,20 @@ def main(argv: list[str] | None = None) -> int:
 
         globals()["eprint"] = _quiet_eprint
 
-    names = parse_backend_names(getattr(args, "backend", "kalshi"))
+    try:
+        names = parse_backend_names(
+            getattr(args, "backends", None) or getattr(args, "backend", None) or "kalshi"
+        )
+    except ValueError as exc:
+        eprint(f"error: {exc}")
+        return 2
+    args.backend = ",".join(names)
+    try:
+        venue_slugs = pair_venue_slugs(names, split_csv(getattr(args, "slugs", None)), args.game)
+    except ValueError as exc:
+        eprint(f"error: {exc}")
+        return 2
+    args.venue_slugs = venue_slugs
     if "polymarket" in names:
         eprint(
             "Polymarket US is dry-run only in this slice; --live never submits "
@@ -5471,9 +5501,10 @@ def main(argv: list[str] | None = None) -> int:
             "(add --live to submit)."
         )
 
+    primary = "kalshi" if "kalshi" in venue_slugs else names[0]
     try:
         seed_series, game_code = parse_game_input(
-            args.game, backend=str(getattr(args, "backend", "kalshi"))
+            venue_slugs[primary], backend=primary
         )
     except ValueError as exc:
         eprint(f"error: {exc}")
@@ -5516,6 +5547,9 @@ def main(argv: list[str] | None = None) -> int:
         f"env={args.kalshi_env} mode={mode} rest={args.api_host} ws={args.ws_url}"
     )
     eprint(f"game_code={game_code} seed_series={seed_series} league_prefix={league}")
+    eprint("backends=" + ",".join(names))
+    for venue, slug in venue_slugs.items():
+        eprint(f"slug.{venue}={slug}")
     eprint(f"status_filter={'all' if not statuses else ','.join(sorted(statuses))}")
     scan_all = True
     if args.series or bool(getattr(args, "priority_only", False)):
@@ -5548,17 +5582,20 @@ def main(argv: list[str] | None = None) -> int:
         eprint(f"error: --use-cache but no file at {cache_path} (run --cache-market first)")
         return 2
 
-    if rows is None and "polymarket" in names and looks_polymarket_game(args.game):
+    poly_slug = venue_slugs.get("polymarket")
+    if rows is None and poly_slug and "kalshi" not in venue_slugs:
         sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
-        eprint(f"discovery=polymarket_us events.retrieve_by_slug slug={game_code}")
-        event = retrieve_event_by_slug(game_code)
+        _, poly_code = parse_game_input(poly_slug, backend="polymarket")
+        eprint(f"discovery=polymarket_us events.retrieve_by_slug slug={poly_code}")
+        event = retrieve_event_by_slug(poly_code)
         if event is None:
-            eprint(f"error: Polymarket event not found: {game_code}")
+            eprint(f"error: Polymarket event not found: {poly_code}")
             return 2
+        args._polymarket_event = event
         rows = rows_from_polymarket_event(event, sport=sport)
         hits = series_hit_counts(rows)
         eprint(
-            f"loaded {len(rows)} Polymarket markets from {event.get('title') or game_code}"
+            f"loaded {len(rows)} Polymarket markets from {event.get('title') or poly_code}"
         )
         if bool(getattr(args, "cache_market", False)) and rows:
             save_market_cache(
@@ -5576,7 +5613,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    if rows is None:
+    if rows is None and "kalshi" in venue_slugs:
         candidates = build_candidate_series(
             args.host,
             league_prefix=league,
@@ -5605,6 +5642,26 @@ def main(argv: list[str] | None = None) -> int:
                 kalshi_env=str(args.kalshi_env),
             )
             eprint(f"cached {len(rows)} markets → {cache_path}")
+    if (
+        poly_slug
+        and getattr(args, "_polymarket_event", None) is None
+        and not getattr(args, "polymarket_markets", None)
+        and "kalshi" in venue_slugs
+    ):
+        _, poly_code = parse_game_input(poly_slug, backend="polymarket")
+        eprint(f"discovery=polymarket_us events.retrieve_by_slug slug={poly_code}")
+        event = retrieve_event_by_slug(poly_code)
+        if event is None:
+            eprint(
+                f"warning: Polymarket event not found: {poly_code} "
+                "(Kalshi intents still run)"
+            )
+        else:
+            args._polymarket_event = event
+            eprint(
+                f"loaded {len(event.get('markets') or [])} Polymarket markets from "
+                f"{event.get('title') or poly_code}"
+            )
     elapsed = time.time() - t0
 
     if not rows:
