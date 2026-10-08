@@ -12,6 +12,7 @@ requires-python = ">=3.10"
 dependencies = [
     "websockets>=12",
     "cryptography>=41",
+    "kalshi-python-sync>=3.31.0",
 ]
 
 [project.optional-dependencies]
