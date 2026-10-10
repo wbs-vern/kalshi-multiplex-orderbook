@@ -369,8 +369,10 @@ class TestPolymarketVenue(unittest.TestCase):
         ):
             live = venue.submit(mizz_yes, resolved, quantity=1, live=True, context=ctx)
         self.assertEqual(posted.get("side"), "NO")
+        self.assertIn("Missouri wins by over 2.5", live.note)
         self.assertIn(" as NO", live.note)
         self.assertIn("-2.50", live.note)
+        self.assertIn("(", live.note)
 
     def test_classify_period_total(self) -> None:
         market = classify_polymarket_market(
@@ -412,6 +414,8 @@ class TestPolymarketVenue(unittest.TestCase):
         dry = venue.submit(hit_intent, resolved, quantity=1, live=False)
         self.assertTrue(dry.dry_run)
         self.assertIn("DRY-RUN", dry.note)
+        self.assertIn("1st period over 0.5", dry.note)
+        self.assertIn("fla-sj-p1-over-05", dry.note)
         self.assertNotIn("live ignored", dry.note)
         from unittest.mock import patch
         from sports_engine.venues.polymarket_auth import resolve_polymarket_auth

@@ -292,6 +292,38 @@ def _extend_aliases_from_markets(
     return aliases or {}
 
 
+def _strip_side_prefix(label: str, side: str) -> str:
+    text = str(label or "").strip()
+    prefix = f"{str(side or 'yes').upper()} — "
+    if text.startswith(prefix):
+        return text[len(prefix):]
+    return text
+
+
+def poly_bet_words(
+    intent: BetIntent,
+    market: ResolvedMarket | None = None,
+    *,
+    api_side: str | None = None,
+    outcome: str | None = None,
+) -> str:
+    """Human line for READY/STATUS. Prefer the Polymarket title, not the Kalshi reason."""
+    title = ""
+    extra: dict[str, Any] = {}
+    if market is not None:
+        title = str(getattr(market, "title", None) or "")
+        raw = getattr(market, "extra", None)
+        if isinstance(raw, dict):
+            extra = raw
+        if not title:
+            title = str(extra.get("question") or "")
+    want = str(getattr(intent.side, "value", intent.side) or "yes").upper()
+    words = title.strip() or _strip_side_prefix(intent.label, want) or intent.kind
+    if api_side and api_side != want and outcome:
+        words = f"{words} as {api_side} {outcome}".rstrip()
+    return words
+
+
 def poly_api_side(
     intent: BetIntent,
     *,
@@ -585,21 +617,13 @@ class PolymarketVenue:
             aliases=self.team_aliases,
         )
         outcome = extra.get("long_label") if api_side == "YES" else extra.get("short_label")
-        label = (
-            str(getattr(market, "title", None) or "")
-            or str((getattr(market, "extra", None) or {}).get("question") or "")
-            or intent.label
-            or intent.kind
+        human = poly_bet_words(
+            intent, market, api_side=api_side, outcome=str(outcome or "") or None
         )
-        poly_bit = ""
-        if api_side != want_side:
-            poly_bit = f" as {api_side} {outcome}".rstrip()
-        elif outcome:
-            poly_bit = f" {outcome}"
         if not live:
             note = (
-                f"POLYMARKET DRY-RUN BUY {want_side}{poly_bit} {market.market_id} "
-                f"qty={quantity} ({label})"
+                f"POLYMARKET DRY-RUN BUY {want_side} {human} ({market.market_id}) "
+                f"qty={quantity}"
             )
             return VenueResult(
                 venue=self.name,
@@ -657,20 +681,19 @@ class PolymarketVenue:
                 status="failed",
                 intent=intent,
                 market_id=market.market_id,
-                note=f"POLYMARKET FAIL BUY {want_side}{poly_bit} {market.market_id}: {extra}",
+                note=f"POLYMARKET FAIL BUY {want_side} {human} ({market.market_id}): {extra}",
                 dry_run=True,
             )
         order_id = ""
         if isinstance(resp, dict):
             order_id = str(resp.get("id") or "")
-        note = f"POLYMARKET LIVE BUY {want_side}{poly_bit} {market.market_id} qty={quantity} "
+        note = f"POLYMARKET LIVE BUY {want_side} {human} ({market.market_id}) qty={quantity} "
         if used_brute:
             note += f"brute-force limit={contract_price:.2f} tif=immediate_or_cancel"
         else:
             note += f"limit={contract_price:.2f}"
         if order_id:
             note += f" id={order_id}"
-        note += f" ({label})"
         return VenueResult(
             venue=self.name,
             status="submitted",
@@ -685,6 +708,6 @@ class PolymarketVenue:
             venue=self.name,
             status="skipped",
             intent=intent,
-            note=f"POLYMARKET SKIPPED: no market for {intent.label or intent.kind}",
+            note=f"POLYMARKET SKIPPED: no market for {poly_bet_words(intent)}",
             dry_run=True,
         )

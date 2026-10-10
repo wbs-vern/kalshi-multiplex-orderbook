@@ -73,6 +73,8 @@ from sports_engine.venues.polymarket import (
     classify_polymarket_market,
     looks_polymarket_game,
     parse_polymarket_game,
+    poly_api_side,
+    poly_bet_words,
     series_for_market,
 )
 from sports_engine.venues.polymarket_client import retrieve_event_by_slug
@@ -4523,35 +4525,54 @@ def preview_venue_legs(state: BrowserState) -> list[dict[str, Any]]:
     base = _draft_legs(state)
     if "polymarket" not in names:
         return [{**leg, "venue": "kalshi"} for leg in base]
-    if names == ("polymarket",):
-        return [{**leg, "venue": "polymarket"} for leg in base]
-    out: list[dict[str, Any]] = []
     poly = state.polymarket
+    only_poly = names == ("polymarket",)
+    out: list[dict[str, Any]] = []
     for leg in base:
-        out.append({**leg, "venue": "kalshi"})
+        if not only_poly:
+            out.append({**leg, "venue": "kalshi"})
         row = next(
             (r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()),
             None,
         )
         if row is None or poly is None:
+            if only_poly:
+                out.append({**leg, "venue": "polymarket"})
             continue
         side = BetSide.YES if str(leg["side"]).upper() == "YES" else BetSide.NO
         intent = infer_intent(
             row,
             side,
             game_code=state.game_code,
-            reason=str(leg["reason"] or ""),
         )
         if intent is None:
             continue
         resolved = poly.resolve(intent)
         if resolved is None:
+            if only_poly:
+                out.append(
+                    {
+                        **leg,
+                        "reason": leg.get("title") or intent.label or leg["reason"],
+                        "venue": "polymarket",
+                    }
+                )
             continue
+        extra = resolved.extra if isinstance(resolved.extra, dict) else {}
+        api_side = poly_api_side(
+            intent,
+            long_team=extra.get("long_team"),
+            short_team=extra.get("short_team"),
+            aliases=getattr(poly, "team_aliases", None),
+        )
+        outcome = extra.get("long_label") if api_side == "YES" else extra.get("short_label")
         out.append(
             {
                 "side": leg["side"],
                 "ticker": resolved.market_id,
-                "reason": resolved.title or intent.label,
+                "reason": poly_bet_words(
+                    intent, resolved, api_side=api_side, outcome=str(outcome or "") or None
+                ),
                 "title": resolved.title or "",
                 "venue": "polymarket",
             }
