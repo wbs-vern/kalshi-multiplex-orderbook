@@ -57,9 +57,12 @@ def preview_ncaaf_td(
             )
         )
 
+    game_teams = (game_state.away, game_state.home)
     if game_state.game_tds == 0:
         for row in ncaaf_first_td_rows(rows):
-            suffix = team_abbrev_from_row(row, game_state.game_code)
+            suffix = team_abbrev_from_row(
+                row, game_state.game_code, teams=game_teams
+            )
             ticker = market_id(row)
             if ticker.endswith("-NONE") or suffix is None and "NONE" in ticker:
                 add(row, BetSide.NO, "NO — no team scores a TD")
@@ -100,6 +103,7 @@ def preview_ncaaf_td(
                 after=team_h + 6.0,
                 game_code=game_state.game_code,
                 team=team,
+                teams=game_teams,
                 sent=sent_ids,
             ):
                 add(row, BetSide.YES, f"YES — {team} 1H over {row_floor_label(row)}")
@@ -113,6 +117,7 @@ def preview_ncaaf_td(
             after=rec_now + 1.0,
             game_code=game_state.game_code,
             team=team,
+            teams=game_teams,
             sent=sent_ids,
         ):
             fl = row_floor(row) or 0.5

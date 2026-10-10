@@ -25,6 +25,7 @@ NCAA_TEAM_ABBREVS = frozenset(
         "NCST", "ND", "NEB", "NMSU", "NW", "ODU", "OKLA", "OKST", "ORE", "ORST",
         "OSU", "OU", "PITT", "PSU", "PUR", "RICE", "RUT", "SC", "SDSU", "SMU",
         "STAN", "SYR", "TAM", "TCU", "TEMP", "TENN", "TEX", "TLSA", "TROY",
+        "TXAM",
         "TTU", "TULN", "UAB", "UCF", "UCLA", "UGA", "UK", "UNC", "UNLV", "UNT",
         "USA", "USC", "USF", "USM", "UTAH", "UTEP", "VT", "WAKE", "WASH",
         "WISC", "WKU", "WSU", "WYO",
@@ -414,6 +415,16 @@ def find_ncaaf_team_rec_td(
     return hits[0] if len(hits) == 1 else None
 
 
+def game_team_codes(game_code: str, teams: Sequence[str] | None = None) -> list[str]:
+    away, home = teams_from_game_code(game_code)
+    extra = [str(t).upper() for t in (teams or []) if t]
+    out: list[str] = []
+    for code in (*extra, away, home):
+        if code and code not in {"AWAY", "HOME"} and code not in out:
+            out.append(code)
+    return out
+
+
 def overs_cleared_by(
     rows: Sequence[Any],
     series: str,
@@ -422,6 +433,7 @@ def overs_cleared_by(
     after: float,
     game_code: str = "",
     team: str | None = None,
+    teams: Sequence[str] | None = None,
     sent: set[str] | None = None,
 ) -> list[Any]:
     """YES overs with floor in (before, after]."""
@@ -437,7 +449,7 @@ def overs_cleared_by(
         fl = row_floor(row)
         if fl is None or not (float(before) < fl <= float(after)):
             continue
-        if want_team and team_abbrev_from_row(row, game_code) != want_team:
+        if want_team and team_abbrev_from_row(row, game_code, teams=teams) != want_team:
             continue
         out.append(row)
     return out
@@ -479,7 +491,11 @@ def market_id(row: Any) -> str:
     return str(getattr(row, "ticker", "") or "").upper()
 
 
-def team_abbrev_from_row(row: Any, game_code: str) -> str | None:
+def team_abbrev_from_row(
+    row: Any,
+    game_code: str,
+    teams: Sequence[str] | None = None,
+) -> str | None:
     raw = getattr(row, "raw", None)
     if isinstance(raw, dict):
         for side in raw.get("marketSides") or []:
@@ -491,8 +507,11 @@ def team_abbrev_from_row(row: Any, game_code: str) -> str | None:
                 if abbr:
                     return abbr
     suffix = ticker_parts(str(getattr(row, "ticker", "") or ""))[2]
-    away, home = teams_from_game_code(game_code)
-    hits = [code for code in (away, home) if suffix.startswith(code)]
-    if not hits:
-        return None
-    return max(hits, key=len)
+    codes = game_team_codes(game_code, teams)
+    hits = [code for code in codes if suffix.startswith(code)]
+    if hits:
+        return max(hits, key=len)
+    stripped = re.sub(r"\d+$", "", suffix)
+    if stripped and (stripped in TEAM_ABBREVS or stripped in codes):
+        return stripped
+    return None

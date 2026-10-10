@@ -124,34 +124,43 @@ class TestNcaafTd(unittest.TestCase):
         self.assertFalse(any("TEAMRECTD" in i for i in ids))
         self.assertEqual(session.state().game_tds, 0)
 
-    def test_m_td_re_arms_1plus_not_2plus(self) -> None:
-        g = "26OCT10MIZZTAM"
+    def test_m_td_re_txam_mizz_catalog(self) -> None:
+        g = "26OCT10TXAMMIZZ"
+        self.assertEqual(teams_from_game_code(g), ("TXAM", "MIZZ"))
         rows = [
             row(f"KXNCAAFFIRSTTDTEAM-{g}-MIZZ", "Missouri scores first TD", series="KXNCAAFFIRSTTDTEAM"),
-            row(f"KXNCAAFFIRSTTDTEAM-{g}-TAM", "Texas A&M scores first TD", series="KXNCAAFFIRSTTDTEAM"),
+            row(f"KXNCAAFFIRSTTDTEAM-{g}-TXAM", "Texas A&M scores first TD", series="KXNCAAFFIRSTTDTEAM"),
             row(f"KXNCAAFFIRSTTDTEAM-{g}-NONE", "No team scores a TD", series="KXNCAAFFIRSTTDTEAM"),
             row(f"KXNCAAFTEAMRECTD-{g}-MIZZ2", "Missouri: 2+ receiving touchdowns", series="KXNCAAFTEAMRECTD", floor=1.5),
-            row(f"KXNCAAFTEAMRECTD-{g}-TAM1", "Texas A&M: 1+ receiving touchdowns", series="KXNCAAFTEAMRECTD", floor=0.5),
+            row(f"KXNCAAFTEAMRECTD-{g}-TXAM1", "Texas A&M: 1+ receiving touchdowns", series="KXNCAAFTEAMRECTD", floor=0.5),
             row(f"KXNCAAF1QTOTAL-{g}-3", "Over 2.5 1Q points scored", series="KXNCAAF1QTOTAL", floor=2.5),
             row(f"KXNCAAF1QTOTAL-{g}-6", "Over 5.5 1Q points scored", series="KXNCAAF1QTOTAL", floor=5.5),
         ]
         session = make_browse_session(g, rows)
-        self.assertEqual((session.state().away, session.state().home), ("MIZZ", "TAM"))
-        _draft, cands, msg = arm_ncaaf_td_draft(
+        self.assertEqual((session.state().away, session.state().home), ("TXAM", "MIZZ"))
+        mizz, cands, msg = arm_ncaaf_td_draft(
             session, rows, parse_play_query("m td re"), intent="receiving"
         )
         ids = {c.market_id for c in cands}
+        self.assertTrue(any(i.endswith("-MIZZ") and "FIRSTTDTEAM" in i for i in ids))
+        self.assertTrue(any(i.endswith("-TXAM") and "FIRSTTDTEAM" in i for i in ids))
         self.assertFalse(any(i.endswith("-MIZZ2") for i in ids))
         self.assertIn("receiving", msg)
+        assert mizz is not None
+        apply_td_draft(session, mizz)
+        self.assertEqual(session.state().team_rec_tds.get("mizz"), 1)
+        _d2, cands2, _ = arm_ncaaf_td_draft(
+            session, rows, parse_play_query("m td re"), intent="receiving"
+        )
+        ids2 = {c.market_id for c in cands2}
+        self.assertTrue(any(i.endswith("-MIZZ2") for i in ids2))
         tam, cands_tam, _ = arm_ncaaf_td_draft(
             session, rows, parse_play_query("t td re"), intent="receiving"
         )
         tam_ids = {c.market_id for c in cands_tam}
-        self.assertTrue(any(i.endswith("-TAM1") for i in tam_ids))
+        self.assertTrue(any(i.endswith("-TXAM1") for i in tam_ids))
         self.assertFalse(any(i.endswith("-MIZZ2") for i in tam_ids))
         assert tam is not None
-        apply_td_draft(session, tam)
-        self.assertEqual(session.state().team_rec_tds.get("tam"), 1)
 
     def test_td_d_adds_dst(self) -> None:
         rows = fixture()
