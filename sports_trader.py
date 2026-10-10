@@ -4250,6 +4250,25 @@ def attach_venues(state: BrowserState) -> None:
             and (row.raw.get("sportsMarketType") or row.raw.get("marketSides"))
         ]
     state.polymarket = venue
+    try:
+        from sports_engine.venues.polymarket_auth import resolve_polymarket_auth
+
+        poly_auth = resolve_polymarket_auth(required=False)
+    except Exception as extra:  # noqa: BLE001
+        eprint(f"polymarket auth: {extra}")
+        poly_auth = None
+    if poly_auth is not None:
+        state.args._polymarket_auth = poly_auth
+        eprint(
+            f"polymarket auth: key={poly_auth.key_id_hint} "
+            f"source={poly_auth.key_id_source}"
+        )
+    else:
+        eprint(
+            "polymarket auth: missing "
+            "(~/.config/kalshi-multiplex-orderbook/polymarket-key-id.txt; "
+            "./check_api_keys.py --prod)"
+        )
 
 
 def make_headless_state(

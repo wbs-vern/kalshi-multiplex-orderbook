@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import base64
+import os
+import unittest
+from pathlib import Path
+from sports_engine.venues.polymarket_auth import (
+    auth_headers,
+    resolve_polymarket_auth,
+)
+from check_api_keys import format_kalshi_balance, format_polymarket_balance
+
+
+def _secret() -> str:
+    return base64.b64encode(os.urandom(32)).decode("ascii")
+
+
+class TestPolymarketAuth(unittest.TestCase):
+    def test_loads_config_files(self) -> None:
+        secret = _secret()
+        with self._tmp() as root:
+            (root / "polymarket-key-id.txt").write_text(" key-uuid-1 \n", encoding="utf-8")
+            (root / "polymarket-secret-key.txt").write_text(secret + "\n", encoding="utf-8")
+            auth = resolve_polymarket_auth(config_dir=root, environ={})
+        assert auth is not None
+        self.assertEqual(auth.key_id, "key-uuid-1")
+        self.assertEqual(auth.secret_key, secret)
+        self.assertIn("polymarket-key-id.txt", auth.key_id_source)
+        self.assertNotIn(secret, auth.key_id_hint)
+        self.assertNotIn(secret, auth.key_id_source)
+
+    def test_env_overrides_files(self) -> None:
+        secret = _secret()
+        with self._tmp() as root:
+            (root / "polymarket-key-id.txt").write_text("file-id", encoding="utf-8")
+            (root / "polymarket-secret-key.txt").write_text(_secret(), encoding="utf-8")
+            auth = resolve_polymarket_auth(
+                config_dir=root,
+                environ={
+                    "POLYMARKET_KEY_ID": "env-id",
+                    "POLYMARKET_SECRET_KEY": secret,
+                },
+            )
+        assert auth is not None
+        self.assertEqual(auth.key_id, "env-id")
+        self.assertEqual(auth.secret_key, secret)
+        self.assertEqual(auth.key_id_source, "env:POLYMARKET_KEY_ID")
+
+    def test_missing_required(self) -> None:
+        with self._tmp() as root:
+            with self.assertRaises(RuntimeError) as ctx:
+                resolve_polymarket_auth(config_dir=root, environ={})
+            self.assertIn("polymarket-key-id.txt", str(ctx.exception))
+            self.assertIsNone(
+                resolve_polymarket_auth(config_dir=root, environ={}, required=False)
+            )
+
+    def test_signed_headers_do_not_include_secret(self) -> None:
+        secret = _secret()
+        auth = resolve_polymarket_auth(
+            key_id="abc",
+            secret_key=secret,
+            environ={},
+            config_dir=Path("/tmp"),
+        )
+        assert auth is not None
+        headers = auth_headers(auth, "GET", "/v1/account/balances")
+        blob = " ".join(headers.values())
+        self.assertIn("X-PM-Access-Key", headers)
+        self.assertEqual(headers["X-PM-Access-Key"], "abc")
+        self.assertNotIn(secret, blob)
+        self.assertTrue(headers["X-PM-Signature"])
+
+    def test_balance_formatters(self) -> None:
+        self.assertIn(
+            "cash=$12.34",
+            format_kalshi_balance({"balance": 1234}),
+        )
+        text = format_polymarket_balance(
+            {
+                "balances": [
+                    {
+                        "currency": "USD",
+                        "currentBalance": 50.5,
+                        "buyingPower": 40,
+                    }
+                ]
+            }
+        )
+        self.assertIn("USD", text)
+        self.assertIn("current=$50.50", text)
+        self.assertNotIn("secret", text.lower())
+
+    def _tmp(self):
+        import tempfile
+        from contextlib import contextmanager
+
+        @contextmanager
+        def ctx():
+            with tempfile.TemporaryDirectory() as name:
+                yield Path(name)
+
+        return ctx()
+
+
+if __name__ == "__main__":
+    unittest.main()
