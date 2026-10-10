@@ -1256,7 +1256,7 @@ def buy_yes_for_market(
         if ask is None:
             return False, (
                 f"ORDER BLOCKED {row.ticker}: no YES ask yet "
-                "(wait for book / ensure market is on-screen)"
+                "(wait for book, or --brute-force for 97¢ IOC)"
             )
         limit_cents = clamp_price_cents(int(ask) + slip)
     legacy = make_buy_yes_limit_payload(
@@ -1393,7 +1393,10 @@ def buy_no_for_market(
         limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
     else:
         if ask is None:
-            return False, f"ORDER BLOCKED {row.ticker}: no NO ask yet"
+            return False, (
+                f"ORDER BLOCKED {row.ticker}: no NO ask yet "
+                "(wait for book, or --brute-force for 97¢ IOC)"
+            )
         limit_cents = clamp_price_cents(int(ask) + slip)
     legacy = make_buy_no_limit_payload(
         ticker=row.ticker,
@@ -3317,12 +3320,13 @@ def confirm_td_draft(state: BrowserState) -> None:
                     ok, status = buy_no_for_market(args=state.args, row=row, quote=quote)
                 else:
                     ok, status = buy_yes_for_market(args=state.args, row=row, quote=quote)
-                state.order_echo.append(f"ORDER STATUS: {status}")
                 if ok:
                     submitted.append(row.ticker)
+                    state.order_echo.append(f"ORDER STATUS: {status}")
                 else:
                     failed.append(row.ticker)
                     missed.append(short_label(status, 40))
+                    _note(f"ORDER STATUS: {status}")
         finally:
             state.order_busy = False
             state.last_order_ts = time.time()
