@@ -423,8 +423,9 @@ class PolymarketVenue:
                 )
         brute = bool(getattr(context, "brute_force", False)) if context is not None else False
         slip = int(getattr(context, "slippage_cents", 1) or 0) if context is not None else 1
-        ask = best_contract_ask(market.market_id, side)
-        if brute or ask is None:
+        ask = None if brute else best_contract_ask(market.market_id, side)
+        used_brute = brute or ask is None
+        if used_brute:
             contract_price = BRUTE_FORCE_USD
         else:
             contract_price = min(0.99, max(0.01, round(ask + slip / 100.0, 2)))
@@ -448,10 +449,11 @@ class PolymarketVenue:
         order_id = ""
         if isinstance(resp, dict):
             order_id = str(resp.get("id") or "")
-        note = (
-            f"POLYMARKET LIVE BUY {side} {market.market_id} qty={quantity} "
-            f"limit={contract_price:.2f}"
-        )
+        note = f"POLYMARKET LIVE BUY {side} {market.market_id} qty={quantity} "
+        if used_brute:
+            note += f"brute-force limit={contract_price:.2f} tif=immediate_or_cancel"
+        else:
+            note += f"limit={contract_price:.2f}"
         if order_id:
             note += f" id={order_id}"
         note += f" ({label})"

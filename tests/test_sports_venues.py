@@ -282,6 +282,7 @@ class TestPolymarketVenue(unittest.TestCase):
             )
         self.assertFalse(live.dry_run)
         self.assertIn("POLYMARKET LIVE", live.note)
+        self.assertIn("brute-force limit=0.97", live.note)
         self.assertIn("ord-1", live.note)
         miss = infer_intent(
             _row("KXNHLOT-26OCT01FLASJ-1", "KXNHLOT", "overtime", 0.5),
