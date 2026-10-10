@@ -105,6 +105,10 @@ class PolymarketMarket:
     sports_type: str = ""
     line: float | None = None
     raw: dict[str, Any] | None = None
+    long_team: str | None = None
+    short_team: str | None = None
+    long_label: str = ""
+    short_label: str = ""
 
 
 def _norm(text: str) -> str:
@@ -176,10 +180,123 @@ def _team_from_sides(raw: dict[str, Any]) -> str | None:
         team = side.get("team")
         if not isinstance(team, dict):
             continue
-        abbr = team.get("displayAbbreviation") or team.get("abbreviation")
+        abbr = team.get("abbreviation") or team.get("displayAbbreviation")
         if abbr:
             return str(abbr).upper()
     return None
+
+
+def _canon_team(token: str, aliases: dict[str, tuple[str, ...]]) -> str | None:
+    raw = str(token or "").strip()
+    if not raw:
+        return None
+    up, low = raw.upper(), raw.lower()
+    for code, names in (aliases or {}).items():
+        bucket = {str(code).upper(), *(str(n).upper() for n in names)}
+        if up in bucket or low in {str(n).lower() for n in names}:
+            return str(code).upper()
+    return up
+
+
+def _teams_match(
+    left: str | None,
+    right: str | None,
+    aliases: dict[str, tuple[str, ...]] | None = None,
+) -> bool:
+    if not left or not right:
+        return False
+    a, b = str(left).upper(), str(right).upper()
+    if a == b:
+        return True
+    for code, names in (aliases or {}).items():
+        bucket = {str(code).upper(), *(str(n).upper() for n in names)}
+        if a in bucket and b in bucket:
+            return True
+        if a == str(code).upper() and b in bucket:
+            return True
+        if b == str(code).upper() and a in bucket:
+            return True
+    return False
+
+
+def _side_meta(
+    raw: dict[str, Any],
+    aliases: dict[str, tuple[str, ...]],
+) -> tuple[str | None, str | None, str, str]:
+    long_team = short_team = None
+    long_label = short_label = ""
+    for side in raw.get("marketSides") or []:
+        if not isinstance(side, dict):
+            continue
+        team = side.get("team") if isinstance(side.get("team"), dict) else {}
+        abbr = str(team.get("abbreviation") or team.get("displayAbbreviation") or "")
+        name = str(team.get("name") or team.get("safeName") or "")
+        canon = _canon_team(abbr, aliases) if abbr else None
+        if canon is None and name:
+            canon = _team_from_text(name, aliases)
+        desc = str(side.get("description") or "")
+        if side.get("long") is True:
+            long_team = canon
+            long_label = desc or (canon or "YES")
+        elif side.get("long") is False:
+            short_team = canon
+            short_label = desc or (canon or "NO")
+    return long_team, short_team, long_label, short_label
+
+
+_TEAM_SIDE_KINDS = {
+    KIND_PERIOD_WINNER,
+    KIND_QUARTER_WINNER,
+    KIND_GAME_WINNER,
+    KIND_PERIOD_SPREAD,
+    KIND_QUARTER_SPREAD,
+    KIND_GAME_SPREAD,
+    KIND_TEAM_TOTAL,
+}
+
+
+def _extend_aliases_from_markets(
+    aliases: dict[str, tuple[str, ...]],
+    markets: list[PolymarketMarket],
+) -> dict[str, tuple[str, ...]]:
+    """Join leftover Polymarket abbrevs (missr) onto the unmatched Kalshi code (MIZZ)."""
+    out = {str(k).upper(): tuple(v) for k, v in (aliases or {}).items()}
+    if len(out) != 2:
+        return aliases or {}
+    codes = list(out)
+    poly: set[str] = set()
+    for market in markets:
+        for token in (market.long_team, market.short_team):
+            if token:
+                poly.add(str(token).upper())
+    matched = {c for c in codes if c in poly}
+    leftover_k = [c for c in codes if c not in matched]
+    leftover_p = [p for p in poly if p not in codes]
+    if len(leftover_k) == 1 and len(leftover_p) == 1:
+        k = leftover_k[0]
+        out[k] = tuple({*out[k], leftover_p[0].lower()})
+        return out
+    return aliases or {}
+
+
+def poly_api_side(
+    intent: BetIntent,
+    *,
+    long_team: str | None,
+    short_team: str | None,
+    aliases: dict[str, tuple[str, ...]] | None = None,
+) -> str:
+    """YES = BUY_LONG, NO = BUY_SHORT. Invert when the intent team is the short side."""
+    want_yes = str(getattr(intent.side, "value", intent.side) or "yes").lower() != "no"
+    team = intent.team
+    if intent.kind in _TEAM_SIDE_KINDS and team:
+        on_long = _teams_match(team, long_team, aliases)
+        on_short = _teams_match(team, short_team, aliases)
+        if on_short and not on_long:
+            return "NO" if want_yes else "YES"
+        if on_long:
+            return "YES" if want_yes else "NO"
+    return "YES" if want_yes else "NO"
 
 
 def _team_from_text(text: str, aliases: dict[str, tuple[str, ...]]) -> str | None:
@@ -206,7 +323,8 @@ def classify_polymarket_market(
     blob = _norm(question + " " + title)
     period = _period_from_text(blob) or _period_from_slug(slug)
     aliases = team_aliases or {}
-    team = _team_from_sides(raw) or _team_from_text(blob, aliases)
+    long_team, short_team, long_label, short_label = _side_meta(raw, aliases)
+    team = long_team or short_team or _team_from_text(blob, aliases)
     kind = ""
     floor = line
     mapped = HOCKEY_TYPE_MAP.get(sports_type) or FOOTBALL_TYPE_MAP.get(sports_type)
@@ -226,6 +344,10 @@ def classify_polymarket_market(
             sports_type=sports_type,
             line=line,
             raw=raw,
+            long_team=long_team,
+            short_team=short_team,
+            long_label=long_label,
+            short_label=short_label,
         )
     if "first 10" in blob or "first ten" in blob or "f10" in blob:
         kind = KIND_FIRST_10
@@ -274,6 +396,10 @@ def classify_polymarket_market(
         sports_type=sports_type,
         line=line,
         raw=raw,
+        long_team=long_team,
+        short_team=short_team,
+        long_label=long_label,
+        short_label=short_label,
     )
 
 
@@ -360,6 +486,7 @@ class PolymarketVenue:
             sport=self.sport,
             team_aliases=self.team_aliases,
         )
+        self.team_aliases = _extend_aliases_from_markets(self.team_aliases, self.markets)
 
     def load_json(self, path: str | Path) -> None:
         blob = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -391,17 +518,14 @@ class PolymarketVenue:
                     continue
             if intent.period is not None and market.period is not None and market.period != intent.period:
                 continue
-            if intent.kind in {
-                KIND_PERIOD_WINNER,
-                KIND_QUARTER_WINNER,
-                KIND_GAME_WINNER,
-                KIND_PERIOD_SPREAD,
-                KIND_QUARTER_SPREAD,
-                KIND_GAME_SPREAD,
-                KIND_TEAM_TOTAL,
-            }:
-                if intent.team and market.team and str(market.team).upper() != str(intent.team).upper():
-                    continue
+            if intent.kind in _TEAM_SIDE_KINDS:
+                if intent.team:
+                    if not (
+                        _teams_match(intent.team, market.long_team, self.team_aliases)
+                        or _teams_match(intent.team, market.short_team, self.team_aliases)
+                        or _teams_match(intent.team, market.team, self.team_aliases)
+                    ):
+                        continue
             if intent.kind in {
                 KIND_PERIOD_TOTAL,
                 KIND_QUARTER_TOTAL,
@@ -417,7 +541,14 @@ class PolymarketVenue:
                 venue=self.name,
                 market_id=market.slug or market.question,
                 title=market.title or market.question,
-                extra={"question": market.question, "line": market.floor},
+                extra={
+                    "question": market.question,
+                    "line": market.floor,
+                    "long_team": market.long_team,
+                    "short_team": market.short_team,
+                    "long_label": market.long_label,
+                    "short_label": market.short_label,
+                },
             )
         return None
 
@@ -430,11 +561,24 @@ class PolymarketVenue:
         live: bool,
         context: Any | None = None,
     ) -> VenueResult:
-        side = intent.side.value.upper()
+        want_side = str(getattr(intent.side, "value", intent.side) or "yes").upper()
+        extra = market.extra if isinstance(getattr(market, "extra", None), dict) else {}
+        api_side = poly_api_side(
+            intent,
+            long_team=extra.get("long_team"),
+            short_team=extra.get("short_team"),
+            aliases=self.team_aliases,
+        )
+        outcome = extra.get("long_label") if api_side == "YES" else extra.get("short_label")
         label = intent.label or intent.kind
+        poly_bit = ""
+        if api_side != want_side:
+            poly_bit = f" as {api_side} {outcome}".rstrip()
+        elif outcome:
+            poly_bit = f" {outcome}"
         if not live:
             note = (
-                f"POLYMARKET DRY-RUN BUY {side} {market.market_id} "
+                f"POLYMARKET DRY-RUN BUY {want_side}{poly_bit} {market.market_id} "
                 f"qty={quantity} ({label})"
             )
             return VenueResult(
@@ -469,7 +613,7 @@ class PolymarketVenue:
         if context is not None and getattr(context, "brute_price", None) is not None:
             brute = True
         slip = int(getattr(context, "slippage_cents", 1) or 0) if context is not None else 1
-        ask = None if brute else best_contract_ask(market.market_id, side)
+        ask = None if brute else best_contract_ask(market.market_id, api_side)
         used_brute = brute or ask is None
         if used_brute:
             cents = getattr(context, "brute_price", None) if context is not None else None
@@ -483,7 +627,7 @@ class PolymarketVenue:
             resp = create_order(
                 auth,
                 market_slug=market.market_id,
-                side=side,
+                side=api_side,
                 quantity=quantity,
                 contract_price=contract_price,
             )
@@ -493,13 +637,13 @@ class PolymarketVenue:
                 status="failed",
                 intent=intent,
                 market_id=market.market_id,
-                note=f"POLYMARKET FAIL BUY {side} {market.market_id}: {extra}",
+                note=f"POLYMARKET FAIL BUY {want_side}{poly_bit} {market.market_id}: {extra}",
                 dry_run=True,
             )
         order_id = ""
         if isinstance(resp, dict):
             order_id = str(resp.get("id") or "")
-        note = f"POLYMARKET LIVE BUY {side} {market.market_id} qty={quantity} "
+        note = f"POLYMARKET LIVE BUY {want_side}{poly_bit} {market.market_id} qty={quantity} "
         if used_brute:
             note += f"brute-force limit={contract_price:.2f} tif=immediate_or_cancel"
         else:

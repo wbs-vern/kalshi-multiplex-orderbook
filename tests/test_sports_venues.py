@@ -278,6 +278,74 @@ class TestPolymarketVenue(unittest.TestCase):
         assert hit is not None
         self.assertEqual(hit.market_id, "tsc-cfb-txam-missr-2026-10-10-3q-10pt5")
 
+    def test_short_team_spread_posts_buy_short(self) -> None:
+        raw = {
+            "slug": "asc-cfb-txam-missr-2026-10-10-3q-pos-2pt5",
+            "question": "Will the Texas A&M cover 2.5 vs the Missouri in Texas A&M vs. Missouri?",
+            "title": "Missouri wins by over 2.5 points in 3rd quarter",
+            "sportsMarketType": "football_team_third_quarter_spread",
+            "line": 2.5,
+            "marketSides": [
+                {
+                    "long": True,
+                    "description": "+2.50",
+                    "team": {"abbreviation": "txam", "name": "Texas A&M"},
+                },
+                {
+                    "long": False,
+                    "description": "-2.50",
+                    "team": {"abbreviation": "missr", "name": "Missouri"},
+                },
+            ],
+        }
+        aliases = {
+            "TXAM": ("txam",),
+            "MIZZ": ("mizz", "missr", "missouri"),
+        }
+        market = classify_polymarket_market(raw, sport="ncaaf", team_aliases=aliases)
+        self.assertEqual(market.kind, KIND_QUARTER_SPREAD)
+        self.assertEqual(market.long_team, "TXAM")
+        self.assertEqual(market.short_team, "MIZZ")
+        venue = PolymarketVenue([market], sport="ncaaf", team_aliases=aliases)
+        mizz_yes = infer_intent(
+            _row(
+                "KXNCAAF3QSPREAD-26OCT10TXAMMIZZ-MIZZ3",
+                "KXNCAAF3QSPREAD",
+                "Missouri wins Q3 by over 2.5",
+                2.5,
+                game="26OCT10TXAMMIZZ",
+            ),
+            BetSide.YES,
+            game_code="26OCT10TXAMMIZZ",
+        )
+        self.assertEqual(mizz_yes.kind, KIND_QUARTER_SPREAD)
+        self.assertEqual(str(mizz_yes.team).upper(), "MIZZ")
+        resolved = venue.resolve(mizz_yes)
+        assert resolved is not None
+        posted: dict[str, str] = {}
+
+        def _capture(*_args, **kwargs):
+            posted["side"] = str(kwargs.get("side") or "")
+            return {"id": "ord-short"}
+
+        from unittest.mock import patch
+        from sports_engine.venues.polymarket_auth import resolve_polymarket_auth
+
+        fake = resolve_polymarket_auth(
+            key_id="abc",
+            secret_key=base64.b64encode(os.urandom(32)).decode(),
+            environ={},
+            config_dir=Path("/tmp"),
+        )
+        ctx = SimpleNamespace(_polymarket_auth=fake, brute_force=True, brute_price=97)
+        with patch(
+            "sports_engine.venues.polymarket_auth.create_order", side_effect=_capture
+        ):
+            live = venue.submit(mizz_yes, resolved, quantity=1, live=True, context=ctx)
+        self.assertEqual(posted.get("side"), "NO")
+        self.assertIn(" as NO", live.note)
+        self.assertIn("-2.50", live.note)
+
     def test_classify_period_total(self) -> None:
         market = classify_polymarket_market(
             {
