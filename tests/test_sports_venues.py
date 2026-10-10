@@ -545,6 +545,65 @@ class TestPolymarketVenue(unittest.TestCase):
         blob = "\n".join(format_draft_lines(state))
         self.assertIn("<polymarket>", blob)
         self.assertNotIn("<kalshi>", blob)
+        ns.verbose_weblinks = True
+        ns.venue_slugs = {"polymarket": "nhl-fla-ana-2026-10-04"}
+        linked = "\n".join(format_draft_lines(state))
+        self.assertIn(
+            "https://polymarket.us/sports/nhl/nhl-fla-ana-2026-10-04/tsc-nhl-fla-ana-2026-10-04-p1-0pt5",
+            linked,
+        )
+
+    def test_fg_count_prop_is_not_team_total(self) -> None:
+        prop = classify_polymarket_market(
+            {
+                "slug": "astatc-cfb-txam-missr-2026-10-10-fg-h-2pt5",
+                "question": "Team Total Field Goals Made: Over 2.5",
+                "title": "Missouri over 2.5 total field goals",
+                "sportsMarketType": "football_team_total_field_goals_made",
+                "line": 2.5,
+            },
+            sport="ncaaf",
+            team_aliases={"MIZZ": ("mizz", "missr", "missouri")},
+        )
+        self.assertEqual(prop.kind, "")
+        team_tot = infer_intent(
+            _row(
+                "KXNCAAF1HTEAMTOTAL-26OCT10TXAMMIZZ-MIZZ3",
+                "KXNCAAF1HTEAMTOTAL",
+                "MIZZ 1H over 2.5",
+                2.5,
+                game="26OCT10TXAMMIZZ",
+            ),
+            BetSide.YES,
+            game_code="26OCT10TXAMMIZZ",
+        )
+        self.assertEqual(team_tot.kind, "team_total")
+        self.assertIsNone(PolymarketVenue([prop], sport="ncaaf").resolve(team_tot))
+
+
+class TestWeblinks(unittest.TestCase):
+    def test_kalshi_and_poly_urls(self) -> None:
+        from sports_engine.weblinks import kalshi_market_url, polymarket_market_url
+        from sports_trader import build_arg_parser
+
+        self.assertEqual(
+            kalshi_market_url(
+                "KXNCAAF1QTOTAL-26OCT10TXAMMIZZ-3",
+                "KXNCAAF1QTOTAL",
+            ),
+            "https://kalshi.com/markets/kxncaaf1qtotal/kxncaaf1qtotal-26oct10txammizz-3",
+        )
+        self.assertEqual(
+            polymarket_market_url(
+                "astatc-cfb-txam-missr-2026-10-10-fg-h-2pt5",
+                "cfb-txam-missr-2026-10-10",
+            ),
+            "https://polymarket.us/sports/cfb/cfb-txam-missr-2026-10-10/astatc-cfb-txam-missr-2026-10-10-fg-h-2pt5",
+        )
+        ns = build_arg_parser().parse_args(
+            ["--demo", "--verbose-weblinks", "kxnhlgame-26oct01flasj"]
+        )
+        self.assertTrue(ns.verbose_weblinks)
 
 
 if __name__ == "__main__":

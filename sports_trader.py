@@ -78,6 +78,7 @@ from sports_engine.venues.polymarket import (
     series_for_market,
 )
 from sports_engine.venues.polymarket_client import retrieve_event_by_slug
+from sports_engine.weblinks import market_weblink
 from sports_engine.venues.router import pair_venue_slugs, parse_backend_names, split_csv
 from sports_engine.game_save import (
     export_session,
@@ -4617,6 +4618,20 @@ def format_draft_lines(state: BrowserState) -> list[str]:
         body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
         tag = paint(args, f"venue_{venue}", f"<{venue}>")
         lines.append(f"{body}  {tag}")
+        if bool(getattr(args, "verbose_weblinks", False)):
+            series = str(getattr(row, "series_ticker", "") or "") if row is not None else ""
+            event = ""
+            if venue == "polymarket":
+                slugs = getattr(args, "venue_slugs", None) or {}
+                event = str(slugs.get("polymarket") or getattr(row, "event_ticker", "") or "")
+            url = market_weblink(
+                venue=venue,
+                ticker=str(leg["ticker"]),
+                series=series,
+                event_slug=event,
+            )
+            if url:
+                lines.append(paint(args, "muted", f"    {url}"))
     if not legs:
         lines.append(paint(args, "muted", "  (nothing to send)"))
     lines.append(paint(args, "hint", "empty Enter sends · c cancels"))
@@ -5407,6 +5422,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             f"IOC limit with --brute-force instead of {BRUTE_FORCE_CENTS}c. "
             "Cents or dollars: 95 or 0.95. Implies --brute-force."
+        ),
+    )
+    p.add_argument(
+        "--verbose-weblinks",
+        action="store_true",
+        help=(
+            "On READY, print a clickable https URL under each Kalshi ticker "
+            "and Polymarket slug."
         ),
     )
     p.add_argument(

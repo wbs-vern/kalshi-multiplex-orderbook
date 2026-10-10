@@ -394,6 +394,24 @@ def classify_polymarket_market(
             long_label=long_label,
             short_label=short_label,
         )
+    if sports_type.startswith(("football_", "hockey_")):
+        return PolymarketMarket(
+            slug=slug,
+            question=question,
+            sport=sport,
+            kind="",
+            period=period,
+            team=team,
+            floor=floor,
+            title=title,
+            sports_type=sports_type,
+            line=line,
+            raw=raw,
+            long_team=long_team,
+            short_team=short_team,
+            long_label=long_label,
+            short_label=short_label,
+        )
     if "first 10" in blob or "first ten" in blob or "f10" in blob:
         kind = KIND_FIRST_10
     elif "overtime" in blob or blob.endswith(" ot") or " ot " in f" {blob} ":
