@@ -27,6 +27,8 @@ from sports_engine.intents import (
     KIND_OVERTIME,
     KIND_PERIOD_TOTAL,
     KIND_PERIOD_WINNER,
+    KIND_QUARTER_SPREAD,
+    KIND_QUARTER_TOTAL,
     infer_intent,
 )
 from sports_engine.models import BetSide
@@ -221,6 +223,61 @@ class TestPolymarketDiscovery(unittest.TestCase):
 
 
 class TestPolymarketVenue(unittest.TestCase):
+    def test_cfb_pos_slug_is_spread_not_q_total(self) -> None:
+        spread = classify_polymarket_market(
+            {
+                "slug": "asc-cfb-txam-missr-2026-10-10-3q-pos-2pt5",
+                "question": "Will the Texas A&M cover 2.5 vs the Missouri in Texas A&M vs. Missouri?",
+                "title": "Missouri wins by over 2.5 points in 3rd quarter",
+                "sportsMarketType": "football_team_third_quarter_spread",
+                "line": 2.5,
+            },
+            sport="ncaaf",
+        )
+        self.assertEqual(spread.kind, KIND_QUARTER_SPREAD)
+        self.assertEqual(spread.period, 3)
+        self.assertEqual(spread.floor, 2.5)
+        total = classify_polymarket_market(
+            {
+                "slug": "tsc-cfb-txam-missr-2026-10-10-3q-10pt5",
+                "question": "Will the total in Texas A&M vs. Missouri be more than 10.5?",
+                "sportsMarketType": "football_game_third_quarter_total",
+                "line": 10.5,
+            },
+            sport="ncaaf",
+        )
+        self.assertEqual(total.kind, KIND_QUARTER_TOTAL)
+        self.assertEqual(total.period, 3)
+        self.assertEqual(total.floor, 10.5)
+        venue = PolymarketVenue([spread, total], sport="ncaaf")
+        q_over_25 = infer_intent(
+            _row(
+                "KXNCAAF3QTOTAL-26OCT10TXAMMIZZ-3",
+                "KXNCAAF3QTOTAL",
+                "Q3 over 2.5",
+                2.5,
+                game="26OCT10TXAMMIZZ",
+            ),
+            BetSide.YES,
+            game_code="26OCT10TXAMMIZZ",
+        )
+        self.assertEqual(q_over_25.kind, KIND_QUARTER_TOTAL)
+        self.assertIsNone(venue.resolve(q_over_25))
+        q_over_105 = infer_intent(
+            _row(
+                "KXNCAAF3QTOTAL-26OCT10TXAMMIZZ-11",
+                "KXNCAAF3QTOTAL",
+                "Q3 over 10.5",
+                10.5,
+                game="26OCT10TXAMMIZZ",
+            ),
+            BetSide.YES,
+            game_code="26OCT10TXAMMIZZ",
+        )
+        hit = venue.resolve(q_over_105)
+        assert hit is not None
+        self.assertEqual(hit.market_id, "tsc-cfb-txam-missr-2026-10-10-3q-10pt5")
+
     def test_classify_period_total(self) -> None:
         market = classify_polymarket_market(
             {

@@ -64,6 +64,25 @@ HOCKEY_TYPE_MAP = {
     "hockey_team_total_goals": (KIND_TEAM_TOTAL, None),
     "hockey_game_overtime": (KIND_OVERTIME, None),
 }
+FOOTBALL_TYPE_MAP = {
+    "football_team_first_quarter_winner": (KIND_QUARTER_WINNER, 1),
+    "football_team_second_quarter_winner": (KIND_QUARTER_WINNER, 2),
+    "football_team_third_quarter_winner": (KIND_QUARTER_WINNER, 3),
+    "football_team_fourth_quarter_winner": (KIND_QUARTER_WINNER, 4),
+    "football_team_first_quarter_spread": (KIND_QUARTER_SPREAD, 1),
+    "football_team_second_quarter_spread": (KIND_QUARTER_SPREAD, 2),
+    "football_team_third_quarter_spread": (KIND_QUARTER_SPREAD, 3),
+    "football_team_fourth_quarter_spread": (KIND_QUARTER_SPREAD, 4),
+    "football_game_first_quarter_total": (KIND_QUARTER_TOTAL, 1),
+    "football_game_second_quarter_total": (KIND_QUARTER_TOTAL, 2),
+    "football_game_third_quarter_total": (KIND_QUARTER_TOTAL, 3),
+    "football_game_fourth_quarter_total": (KIND_QUARTER_TOTAL, 4),
+    "football_team_full_game_winner": (KIND_GAME_WINNER, None),
+    "football_team_full_game_spread": (KIND_GAME_SPREAD, None),
+    "football_team_full_game_total": (KIND_TEAM_TOTAL, None),
+    "football_team_points_full_game_total": (KIND_TEAM_TOTAL, None),
+    "football_game_overtime": (KIND_OVERTIME, None),
+}
 _PERIOD_RE = re.compile(
     r"\b(?:(?:1st|first|p\s*1|period\s*1)|(?:2nd|second|p\s*2|period\s*2)|"
     r"(?:3rd|third|p\s*3|period\s*3)|(?:4th|fourth|q\s*4|quarter\s*4))\b",
@@ -90,6 +109,26 @@ class PolymarketMarket:
 
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+def _period_from_slug(slug: str) -> int | None:
+    hit = re.search(r"(?:^|-)([1-4])q(?:-|$)", str(slug or "").lower())
+    if hit:
+        return int(hit.group(1))
+    return None
+
+
+def _looks_spread(sports_type: str, blob: str, slug: str) -> bool:
+    st = str(sports_type or "").lower()
+    slug_l = str(slug or "").lower()
+    spaced = f" {blob} "
+    if st.endswith("_spread") or st in {"spreads", "spread"}:
+        return True
+    if "spread" in blob or " cover " in spaced or " wins by " in spaced or " by over " in spaced:
+        return True
+    if re.search(r"(?:^|-)(?:pos|neg)-\d", slug_l):
+        return True
+    return False
 
 
 def _period_from_text(text: str) -> int | None:
@@ -165,12 +204,12 @@ def classify_polymarket_market(
     except (TypeError, ValueError):
         line = None
     blob = _norm(question + " " + title)
-    period = _period_from_text(blob)
+    period = _period_from_text(blob) or _period_from_slug(slug)
     aliases = team_aliases or {}
     team = _team_from_sides(raw) or _team_from_text(blob, aliases)
     kind = ""
     floor = line
-    mapped = HOCKEY_TYPE_MAP.get(sports_type)
+    mapped = HOCKEY_TYPE_MAP.get(sports_type) or FOOTBALL_TYPE_MAP.get(sports_type)
     if mapped:
         kind, mapped_period = mapped
         if mapped_period is not None:
@@ -178,7 +217,7 @@ def classify_polymarket_market(
         return PolymarketMarket(
             slug=slug,
             question=question,
-            sport=sport or "nhl",
+            sport=sport or ("nhl" if sports_type in HOCKEY_TYPE_MAP else sport),
             kind=kind,
             period=period,
             team=team,
@@ -192,7 +231,21 @@ def classify_polymarket_market(
         kind = KIND_FIRST_10
     elif "overtime" in blob or blob.endswith(" ot") or " ot " in f" {blob} ":
         kind = KIND_OVERTIME
-    elif sports_type in {"totals", "total"} or " over " in f" {blob} ":
+    elif _looks_spread(sports_type, blob, slug):
+        if period is not None:
+            kind = KIND_PERIOD_SPREAD if sport == "nhl" else KIND_QUARTER_SPREAD
+        else:
+            kind = KIND_GAME_SPREAD
+        if floor is None:
+            hit = _SPREAD_RE.search(question) or _SPREAD_RE.search(title)
+            if hit:
+                floor = float(hit.group(1))
+    elif (
+        sports_type.endswith("_total")
+        or sports_type in {"totals", "total"}
+        or " over " in f" {blob} "
+        or " more than " in blob
+    ):
         over = _OVER_RE.search(question) or _OVER_RE.search(title)
         if over and floor is None:
             floor = float(over.group(1))
@@ -202,15 +255,6 @@ def classify_polymarket_market(
             kind = KIND_TEAM_TOTAL
         else:
             kind = KIND_GAME_TOTAL
-    elif sports_type in {"spreads", "spread"} or "spread" in blob or " by " in blob:
-        if period is not None:
-            kind = KIND_PERIOD_SPREAD if sport == "nhl" else KIND_QUARTER_SPREAD
-        else:
-            kind = KIND_GAME_SPREAD
-        if floor is None:
-            hit = _SPREAD_RE.search(question)
-            if hit:
-                floor = float(hit.group(1))
     elif sports_type in {"moneyline", "winner"} or "win" in blob:
         if "tie" in blob:
             team = team or "TIE"
