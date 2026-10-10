@@ -42,7 +42,9 @@ from sports_engine.venues.polymarket import (
 from sports_engine.venues.polymarket_client import unwrap_event
 from sports_engine.catalog import sport_from_seed, teams_from_game_code
 from sports_engine.venues.router import pair_venue_slugs, parse_backend_names
-from sports_trader import parse_game_input, rows_from_polymarket_event
+from sports_engine.browse import apply_fg_draft, arm_ncaaf_fg_draft
+from sports_engine.play_protocol import parse_play_query
+from sports_trader import parse_game_input, restamp_poly_rows, rows_from_polymarket_event
 from tests.test_sports_nhl import args as nhl_args
 from tests.test_sports_nhl import fixture as nhl_fixture
 
@@ -590,6 +592,43 @@ class TestPolymarketVenue(unittest.TestCase):
             type(eng).__name__ == "FgLadderStrategy"
             for eng in state.session.strategy_engine._strategies
         ))
+
+    def test_poly_fg_arms_uga_1h_team_total_after_3(self) -> None:
+        stale = MarketRow(
+            ticker="tsc-cfb-ga-ala-2026-10-10-tt1h-ga-4pt5",
+            title="Georgia over 4.5 total points in 1st half",
+            event_ticker="cfb-ga-ala-2026-10-10",
+            series_ticker="KXNHLGAME",
+            status="open",
+            raw={
+                "slug": "tsc-cfb-ga-ala-2026-10-10-tt1h-ga-4pt5",
+                "sportsMarketType": "football_team_first_half_total",
+                "line": 4.5,
+                "title": "Georgia over 4.5 total points in 1st half",
+                "marketSides": [
+                    {"long": True, "team": {"abbreviation": "GA", "name": "Georgia"}},
+                    {"long": False, "team": {"abbreviation": "ALA", "name": "Alabama"}},
+                ],
+            },
+        )
+        rows = restamp_poly_rows([stale], "ncaaf")
+        self.assertEqual(rows[0].series_ticker, "KXNCAAF1HTEAMTOTAL")
+        from sports_engine.browse import make_browse_session
+
+        session = make_browse_session(
+            "cfb-ga-ala-2026-10-10", rows, seed_series="KXNCAAFGAME"
+        )
+        self.assertEqual(session.state().away, "UGA")
+        first, c0, _ = arm_ncaaf_fg_draft(session, rows, parse_play_query("u fg"))
+        self.assertEqual(c0, [])
+        assert first is not None
+        apply_fg_draft(session, first)
+        self.assertEqual(session.state().away_score, 3)
+        _d2, c1, _ = arm_ncaaf_fg_draft(session, rows, parse_play_query("ga fg"))
+        self.assertEqual(
+            [c.market_id.lower() for c in c1],
+            ["tsc-cfb-ga-ala-2026-10-10-tt1h-ga-4pt5"],
+        )
 
     def test_ready_line_tags_polymarket_weblinks(self) -> None:
         ns = nhl_args()

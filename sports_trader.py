@@ -4250,6 +4250,33 @@ def rows_from_polymarket_event(event: dict[str, Any], *, sport: str = "nhl") -> 
     return out
 
 
+def restamp_poly_rows(rows: list[MarketRow], sport: str) -> list[MarketRow]:
+    """Rebuild Poly cache rows so series/floor match current classify (not NHL stamps)."""
+    out: list[MarketRow] = []
+    for row in rows:
+        raw = row.raw if isinstance(getattr(row, "raw", None), dict) else {}
+        poly = bool(
+            raw.get("sportsMarketType")
+            or raw.get("marketSides")
+            or looks_polymarket_game(row.ticker)
+        )
+        if not poly:
+            out.append(row)
+            continue
+        classified = classify_polymarket_market(raw or {"slug": row.ticker, "title": row.title}, sport=sport)
+        rec = dict(raw)
+        rec["ticker"] = classified.slug or row.ticker
+        rec["event_ticker"] = row.event_ticker or rec.get("event_ticker") or ""
+        rec["series_ticker"] = series_for_market(classified) or "POLYMARKET"
+        rec["floor_strike"] = classified.floor
+        rec["title"] = classified.title or row.title
+        rec.setdefault("yes_sub_title", row.yes_sub_title)
+        rec.setdefault("status", row.status)
+        rebuilt = market_row_from_raw(rec)
+        out.append(rebuilt if rebuilt is not None else row)
+    return out
+
+
 def polymarket_hit_lines(rows: list[MarketRow]) -> list[str]:
     counts: dict[str, int] = {}
     series_for: dict[str, str] = {}
@@ -5850,6 +5877,8 @@ def main(argv: list[str] | None = None) -> int:
             row = market_row_from_raw(rec)
             if row is not None:
                 rows.append(row)
+        if "polymarket" in names:
+            rows = restamp_poly_rows(rows, sport_from_seed(seed_series, rows))
         hits = series_hit_counts(rows)
         loaded_cache = True
         eprint(f"loaded {len(rows)} markets from cache {cache_path}")

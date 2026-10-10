@@ -418,6 +418,9 @@ def resolve_game_team(token: str, away: str, home: str) -> str | None:
         return None
     teams = [str(away or "").upper(), str(home or "").upper()]
     teams = [t for t in teams if t]
+    canon = _canon_poly_team(tok)
+    if canon in teams:
+        return canon
     exact = [t for t in teams if t == tok]
     if len(exact) == 1:
         return exact[0]
@@ -566,13 +569,20 @@ def team_abbrev_from_row(
             if isinstance(team, dict):
                 abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
                 if abbr:
-                    return abbr
-    suffix = ticker_parts(str(getattr(row, "ticker", "") or ""))[2]
+                    return _canon_poly_team(abbr)
+    ticker = str(getattr(row, "ticker", "") or "")
+    slug_team = re.search(
+        r"-(?:tt1h|tt2h|tt|winner)-([a-z0-9]+)(?:-|$)",
+        ticker.lower(),
+    )
+    if slug_team:
+        return _canon_poly_team(slug_team.group(1))
+    suffix = ticker_parts(ticker)[2]
     codes = game_team_codes(game_code, teams)
     hits = [code for code in codes if suffix.startswith(code)]
     if hits:
         return max(hits, key=len)
     stripped = re.sub(r"\d+$", "", suffix)
     if stripped and (stripped in TEAM_ABBREVS or stripped in codes):
-        return stripped
+        return _canon_poly_team(stripped)
     return None

@@ -43,6 +43,11 @@ def preview_extra_overs(
         return []
     sent_ids = {s.upper() for s in (sent or set())}
     college = is_college_rows(rows)
+    code = str(game_state.game_code or "").lower()
+    if code.startswith(("cfb-", "ncaaf-")):
+        college = True
+    elif code.startswith("nfl-"):
+        college = False
     half = 1 if game_state.quarter <= 2 else 2
     q_series = (NCAAF_Q_TOTAL_SERIES if college else Q_TOTAL_SERIES).get(int(game_state.quarter))
     h_series = (NCAAF_H_TOTAL_SERIES if college else NFL_H_TOTAL_SERIES).get(half)
