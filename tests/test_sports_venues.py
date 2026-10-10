@@ -674,9 +674,10 @@ class TestPolymarketVenue(unittest.TestCase):
         ns.venue_slugs = {"polymarket": "nhl-fla-ana-2026-10-04"}
         linked = "\n".join(format_draft_lines(state))
         self.assertIn(
-            "https://polymarket.us/sports/nhl/nhl-fla-ana-2026-10-04/tsc-nhl-fla-ana-2026-10-04-p1-0pt5",
+            "https://polymarket.us/sports/nhl/nhl-fla-ana-2026-10-04?market=tsc-nhl-fla-ana-2026-10-04-p1-0pt5",
             linked,
         )
+        self.assertNotIn("TSC-NHL", linked)
 
     def test_fg_count_prop_is_not_team_total(self) -> None:
         prop = classify_polymarket_market(
@@ -723,7 +724,14 @@ class TestWeblinks(unittest.TestCase):
                 "astatc-cfb-txam-missr-2026-10-10-fg-h-2pt5",
                 "cfb-txam-missr-2026-10-10",
             ),
-            "https://polymarket.us/sports/cfb/cfb-txam-missr-2026-10-10/astatc-cfb-txam-missr-2026-10-10-fg-h-2pt5",
+            "https://polymarket.us/sports/cfb/cfb-txam-missr-2026-10-10?market=astatc-cfb-txam-missr-2026-10-10-fg-h-2pt5",
+        )
+        self.assertEqual(
+            polymarket_market_url(
+                "TSC-CFB-GA-ALA-2026-10-10-TT1H-GA-7PT5",
+                "cfb-ga-ala-2026-10-10",
+            ),
+            "https://polymarket.us/sports/cfb/cfb-ga-ala-2026-10-10?market=tsc-cfb-ga-ala-2026-10-10-tt1h-ga-7pt5",
         )
         ns = build_arg_parser().parse_args(
             ["--demo", "--verbose-weblinks", "kxnhlgame-26oct01flasj"]

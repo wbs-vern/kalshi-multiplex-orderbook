@@ -37,14 +37,18 @@ def polymarket_event_slug(market_slug: str, event_slug: str = "") -> str:
 
 
 def polymarket_market_url(market_slug: str, event_slug: str = "") -> str:
-    slug = str(market_slug or "").strip().strip("/")
+    """Event page on polymarket.us. Nested /{marketSlug} 404s; slug is lowercase."""
+    slug = str(market_slug or "").strip().strip("/").lower()
     if not slug:
         return ""
-    event = polymarket_event_slug(slug, event_slug)
+    event = polymarket_event_slug(slug, event_slug).lower()
     league = event.split("-")[0] if event else ""
     if league in POLY_LEAGUES and event:
-        return f"https://polymarket.us/sports/{league}/{event}/{slug}"
-    return f"https://polymarket.us/event/{slug}"
+        url = f"https://polymarket.us/sports/{league}/{event}"
+        if slug != event:
+            url += f"?market={slug}"
+        return url
+    return f"https://polymarket.us/event/{event or slug}"
 
 
 def market_weblink(
