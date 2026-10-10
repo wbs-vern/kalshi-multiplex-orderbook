@@ -9,6 +9,10 @@ from .catalog import (
     NCAAF_GAME_SPREAD_SERIES,
     NCAAF_GAME_TOTAL_SERIES,
     NCAAF_GAME_WINNER_SERIES,
+    NCAAF_H_SPREAD_SERIES,
+    NCAAF_H_TEAM_TOTAL_SERIES,
+    NCAAF_H_TOTAL_SERIES,
+    NCAAF_H_WINNER_SERIES,
     NCAAF_OT_SERIES,
     NCAAF_Q_SPREAD_SERIES,
     NCAAF_Q_TOTAL_SERIES,
@@ -17,6 +21,10 @@ from .catalog import (
     NFL_GAME_SPREAD_SERIES,
     NFL_GAME_TOTAL_SERIES,
     NFL_GAME_WINNER_SERIES,
+    NFL_H_SPREAD_SERIES,
+    NFL_H_TEAM_TOTAL_SERIES,
+    NFL_H_TOTAL_SERIES,
+    NFL_H_WINNER_SERIES,
     NFL_Q_SPREAD_SERIES,
     NFL_Q_WINNER_SERIES,
     NFL_TEAM_TOTAL_SERIES,
@@ -42,6 +50,9 @@ KIND_PERIOD_TOTAL = "period_total"
 KIND_QUARTER_WINNER = "quarter_winner"
 KIND_QUARTER_SPREAD = "quarter_spread"
 KIND_QUARTER_TOTAL = "quarter_total"
+KIND_HALF_WINNER = "half_winner"
+KIND_HALF_SPREAD = "half_spread"
+KIND_HALF_TOTAL = "half_total"
 KIND_GAME_WINNER = "game_winner"
 KIND_GAME_SPREAD = "game_spread"
 KIND_GAME_TOTAL = "game_total"
@@ -86,39 +97,61 @@ _NHL_P_TOTAL = _rev(NHL_P_TOTAL_SERIES)
 _NCAAF_Q_WIN = _rev(NCAAF_Q_WINNER_SERIES)
 _NCAAF_Q_SPREAD = _rev(NCAAF_Q_SPREAD_SERIES)
 _NCAAF_Q_TOTAL = _rev(NCAAF_Q_TOTAL_SERIES)
+_NCAAF_H_WIN = _rev(NCAAF_H_WINNER_SERIES)
+_NCAAF_H_SPREAD = _rev(NCAAF_H_SPREAD_SERIES)
+_NCAAF_H_TOTAL = _rev(NCAAF_H_TOTAL_SERIES)
+_NCAAF_H_TEAM = _rev(NCAAF_H_TEAM_TOTAL_SERIES)
 _NFL_Q_WIN = _rev(NFL_Q_WINNER_SERIES)
 _NFL_Q_SPREAD = _rev(NFL_Q_SPREAD_SERIES)
 _NFL_Q_TOTAL = _rev(Q_TOTAL_SERIES)
+_NFL_H_WIN = _rev(NFL_H_WINNER_SERIES)
+_NFL_H_SPREAD = _rev(NFL_H_SPREAD_SERIES)
+_NFL_H_TOTAL = _rev(NFL_H_TOTAL_SERIES)
+_NFL_H_TEAM = _rev(NFL_H_TEAM_TOTAL_SERIES)
+
+_ORD = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
+
+
+def _nth(n: int | None) -> str:
+    if n is None:
+        return "?"
+    return _ORD.get(int(n), str(n))
 
 
 def intent_label(intent: BetIntent) -> str:
-    if intent.label:
-        return intent.label
     side = intent.side.value.upper()
     team = intent.team or ""
     floor = intent.floor
     if intent.kind == KIND_PERIOD_TOTAL:
         return f"{side} — P{intent.period} over {floor}"
     if intent.kind == KIND_PERIOD_WINNER:
-        if str(team).upper() == "TIE":
+        src = str(intent.source_id or "").upper()
+        if str(team).upper() == "TIE" or src.endswith("-TIE") or src.endswith("TIE"):
             return f"{side} — P{intent.period} tie"
         return f"{side} — {team} wins P{intent.period}"
     if intent.kind == KIND_PERIOD_SPREAD:
         return f"{side} — {team} P{intent.period} by {floor}+"
     if intent.kind == KIND_QUARTER_TOTAL:
-        return f"{side} — Q{intent.period} over {floor}"
+        return f"{side} — {_nth(intent.period)} quarter combined total over {floor}"
     if intent.kind == KIND_QUARTER_WINNER:
-        return f"{side} — {team} wins Q{intent.period}"
+        return f"{side} — {team} wins {_nth(intent.period)} quarter"
     if intent.kind == KIND_QUARTER_SPREAD:
-        return f"{side} — {team} Q{intent.period} by {floor}+"
+        return f"{side} — {team} wins {_nth(intent.period)} quarter by {floor}+"
+    if intent.kind == KIND_HALF_TOTAL:
+        return f"{side} — {_nth(intent.period)} half combined total over {floor}"
+    if intent.kind == KIND_HALF_WINNER:
+        return f"{side} — {team} wins {_nth(intent.period)} half"
+    if intent.kind == KIND_HALF_SPREAD:
+        return f"{side} — {team} wins {_nth(intent.period)} half by {floor}+"
     if intent.kind == KIND_GAME_WINNER:
-        return f"{side} — {team} wins"
+        return f"{side} — {team} wins the game"
     if intent.kind == KIND_GAME_SPREAD:
-        return f"{side} — {team} wins by {floor}+"
+        return f"{side} — {team} wins the game by {floor}+"
     if intent.kind == KIND_GAME_TOTAL:
-        return f"{side} — game over {floor}"
+        return f"{side} — game combined total over {floor}"
     if intent.kind == KIND_TEAM_TOTAL:
-        return f"{side} — {team} over {floor}"
+        span = f" {_nth(intent.period)} half" if intent.period in {1, 2} and intent.sport != "nhl" else ""
+        return f"{side} — {team}{span} team total over {floor}"
     if intent.kind == KIND_OVERTIME:
         return f"{side} — overtime"
     if intent.kind == KIND_FIRST_10:
@@ -171,6 +204,14 @@ def infer_intent(
             kind, period = KIND_QUARTER_WINNER, _NCAAF_Q_WIN[series]
         elif series in _NCAAF_Q_SPREAD:
             kind, period = KIND_QUARTER_SPREAD, _NCAAF_Q_SPREAD[series]
+        elif series in _NCAAF_H_TOTAL:
+            kind, period = KIND_HALF_TOTAL, _NCAAF_H_TOTAL[series]
+        elif series in _NCAAF_H_WIN:
+            kind, period = KIND_HALF_WINNER, _NCAAF_H_WIN[series]
+        elif series in _NCAAF_H_SPREAD:
+            kind, period = KIND_HALF_SPREAD, _NCAAF_H_SPREAD[series]
+        elif series in _NCAAF_H_TEAM:
+            kind, period = KIND_TEAM_TOTAL, _NCAAF_H_TEAM[series]
         elif series == NCAAF_GAME_WINNER_SERIES:
             kind = KIND_GAME_WINNER
         elif series == NCAAF_GAME_SPREAD_SERIES:
@@ -189,6 +230,14 @@ def infer_intent(
             kind, period = KIND_QUARTER_WINNER, _NFL_Q_WIN[series]
         elif series in _NFL_Q_SPREAD:
             kind, period = KIND_QUARTER_SPREAD, _NFL_Q_SPREAD[series]
+        elif series in _NFL_H_TOTAL:
+            kind, period = KIND_HALF_TOTAL, _NFL_H_TOTAL[series]
+        elif series in _NFL_H_WIN:
+            kind, period = KIND_HALF_WINNER, _NFL_H_WIN[series]
+        elif series in _NFL_H_SPREAD:
+            kind, period = KIND_HALF_SPREAD, _NFL_H_SPREAD[series]
+        elif series in _NFL_H_TEAM:
+            kind, period = KIND_TEAM_TOTAL, _NFL_H_TEAM[series]
         elif series == NFL_GAME_WINNER_SERIES:
             kind = KIND_GAME_WINNER
         elif series == NFL_GAME_SPREAD_SERIES:
@@ -204,18 +253,16 @@ def infer_intent(
         period=period,
         team=team,
         floor=floor,
-        label=str(reason or ""),
+        label="",
         source_id=ticker,
     )
-    if not intent.label:
-        intent = BetIntent(
-            kind=intent.kind,
-            side=intent.side,
-            sport=intent.sport,
-            period=intent.period,
-            team=intent.team,
-            floor=intent.floor,
-            label=intent_label(intent),
-            source_id=intent.source_id,
-        )
-    return intent
+    return BetIntent(
+        kind=intent.kind,
+        side=intent.side,
+        sport=intent.sport,
+        period=intent.period,
+        team=intent.team,
+        floor=intent.floor,
+        label=intent_label(intent),
+        source_id=intent.source_id,
+    )

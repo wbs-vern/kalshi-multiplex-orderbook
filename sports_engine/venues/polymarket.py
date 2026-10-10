@@ -16,6 +16,9 @@ from ..intents import (
     KIND_GAME_SPREAD,
     KIND_GAME_TOTAL,
     KIND_GAME_WINNER,
+    KIND_HALF_SPREAD,
+    KIND_HALF_TOTAL,
+    KIND_HALF_WINNER,
     KIND_OVERTIME,
     KIND_PERIOD_SPREAD,
     KIND_PERIOD_TOTAL,
@@ -77,6 +80,14 @@ FOOTBALL_TYPE_MAP = {
     "football_game_second_quarter_total": (KIND_QUARTER_TOTAL, 2),
     "football_game_third_quarter_total": (KIND_QUARTER_TOTAL, 3),
     "football_game_fourth_quarter_total": (KIND_QUARTER_TOTAL, 4),
+    "football_game_first_half_total": (KIND_HALF_TOTAL, 1),
+    "football_game_second_half_total": (KIND_HALF_TOTAL, 2),
+    "football_team_first_half_spread": (KIND_HALF_SPREAD, 1),
+    "football_team_second_half_spread": (KIND_HALF_SPREAD, 2),
+    "football_team_first_half_winner": (KIND_HALF_WINNER, 1),
+    "football_team_second_half_winner": (KIND_HALF_WINNER, 2),
+    "football_team_first_half_total": (KIND_TEAM_TOTAL, 1),
+    "football_team_second_half_total": (KIND_TEAM_TOTAL, 2),
     "football_team_full_game_winner": (KIND_GAME_WINNER, None),
     "football_team_full_game_spread": (KIND_GAME_SPREAD, None),
     "football_team_full_game_total": (KIND_TEAM_TOTAL, None),
@@ -251,6 +262,8 @@ _TEAM_SIDE_KINDS = {
     KIND_PERIOD_SPREAD,
     KIND_QUARTER_SPREAD,
     KIND_GAME_SPREAD,
+    KIND_HALF_WINNER,
+    KIND_HALF_SPREAD,
     KIND_TEAM_TOTAL,
 }
 
@@ -529,10 +542,12 @@ class PolymarketVenue:
             if intent.kind in {
                 KIND_PERIOD_TOTAL,
                 KIND_QUARTER_TOTAL,
+                KIND_HALF_TOTAL,
                 KIND_GAME_TOTAL,
                 KIND_TEAM_TOTAL,
                 KIND_PERIOD_SPREAD,
                 KIND_QUARTER_SPREAD,
+                KIND_HALF_SPREAD,
                 KIND_GAME_SPREAD,
             }:
                 if not _floor_close(intent.floor, market.floor):
@@ -570,7 +585,12 @@ class PolymarketVenue:
             aliases=self.team_aliases,
         )
         outcome = extra.get("long_label") if api_side == "YES" else extra.get("short_label")
-        label = intent.label or intent.kind
+        label = (
+            str(getattr(market, "title", None) or "")
+            or str((getattr(market, "extra", None) or {}).get("question") or "")
+            or intent.label
+            or intent.kind
+        )
         poly_bit = ""
         if api_side != want_side:
             poly_bit = f" as {api_side} {outcome}".rstrip()

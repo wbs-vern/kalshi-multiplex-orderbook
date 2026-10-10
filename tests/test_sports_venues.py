@@ -277,6 +277,32 @@ class TestPolymarketVenue(unittest.TestCase):
         hit = venue.resolve(q_over_105)
         assert hit is not None
         self.assertEqual(hit.market_id, "tsc-cfb-txam-missr-2026-10-10-3q-10pt5")
+        half = classify_polymarket_market(
+            {
+                "slug": "tsc-cfb-txam-missr-2026-10-10-2h-22pt5",
+                "question": "Will the total in Texas A&M vs. Missouri be more than 22.5?",
+                "title": "Over 22.5 total points in 2nd half",
+                "sportsMarketType": "football_game_second_half_total",
+                "line": 22.5,
+            },
+            sport="ncaaf",
+        )
+        self.assertEqual(half.kind, "half_total")
+        self.assertEqual(half.period, 2)
+        two_h = infer_intent(
+            _row(
+                "KXNCAAF2HTOTAL-26OCT10TXAMMIZZ-3",
+                "KXNCAAF2HTOTAL",
+                "2H over 2.5",
+                2.5,
+                game="26OCT10TXAMMIZZ",
+            ),
+            BetSide.YES,
+            game_code="26OCT10TXAMMIZZ",
+        )
+        self.assertEqual(two_h.kind, "half_total")
+        self.assertIn("2nd half combined total over 2.5", two_h.label)
+        self.assertIsNone(PolymarketVenue([spread, total, half], sport="ncaaf").resolve(two_h))
 
     def test_short_team_spread_posts_buy_short(self) -> None:
         raw = {

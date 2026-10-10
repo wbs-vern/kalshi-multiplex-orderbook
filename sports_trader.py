@@ -956,6 +956,14 @@ def with_kalshi(msg: str) -> str:
     return f"KALSHI {text}"
 
 
+def kalshi_bet_words(row: Any, side: str = "yes") -> str:
+    label = infer_intent(row, side).label
+    prefix = f"{str(side or 'yes').upper()} — "
+    if label.startswith(prefix):
+        return label[len(prefix):]
+    return label
+
+
 def _echo_order(args: argparse.Namespace, line: str) -> None:
     """Immediate stdout, like broadcast ORDER SUBMITTING / ORDER STATUS."""
     if bool(getattr(args, "_echo_orders", False)):
@@ -1281,7 +1289,7 @@ def buy_yes_for_market(
     else:
         if ask is None:
             return False, (
-                f"ORDER BLOCKED {row.ticker}: no YES ask yet "
+                f"ORDER BLOCKED {kalshi_bet_words(row, 'yes')} ({row.ticker}): no YES ask yet "
                 f"(wait for book, or --brute-force for {brute_limit_cents(args)}¢ IOC)"
             )
         limit_cents = clamp_price_cents(int(ask) + slip)
@@ -1298,13 +1306,15 @@ def buy_yes_for_market(
 
     mode = "LIVE" if args.live else "DRY-RUN"
     if brute:
+        words = kalshi_bet_words(row, "yes")
         summary = with_kalshi(
-            f"{mode} BUY YES {row.ticker} count={count} "
+            f"{mode} BUY YES {words} ({row.ticker}) count={count} "
             f"brute-force limit={fmt_cents(limit_cents)} tif={legacy['time_in_force']}"
         )
     else:
+        words = kalshi_bet_words(row, "yes")
         summary = with_kalshi(
-            f"{mode} BUY YES {row.ticker} count={count} "
+            f"{mode} BUY YES {words} ({row.ticker}) count={count} "
             f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)} "
             f"slip=+{slip}c tif={legacy['time_in_force']}"
         )
@@ -1420,7 +1430,7 @@ def buy_no_for_market(
     else:
         if ask is None:
             return False, (
-                f"ORDER BLOCKED {row.ticker}: no NO ask yet "
+                f"ORDER BLOCKED {kalshi_bet_words(row, 'no')} ({row.ticker}): no NO ask yet "
                 f"(wait for book, or --brute-force for {brute_limit_cents(args)}¢ IOC)"
             )
         limit_cents = clamp_price_cents(int(ask) + slip)
@@ -1435,14 +1445,15 @@ def buy_no_for_market(
     except Exception as exc:  # noqa: BLE001
         return False, f"ORDER ERROR payload: {exc}"
     mode = "LIVE" if args.live else "DRY-RUN"
+    words = kalshi_bet_words(row, "no")
     if brute:
         summary = with_kalshi(
-            f"{mode} BUY NO {row.ticker} count={count} "
+            f"{mode} BUY NO {words} ({row.ticker}) count={count} "
             f"brute-force limit={fmt_cents(limit_cents)}"
         )
     else:
         summary = with_kalshi(
-            f"{mode} BUY NO {row.ticker} count={count} "
+            f"{mode} BUY NO {words} ({row.ticker}) count={count} "
             f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}"
         )
     ORDER_LOG.record(
@@ -3326,7 +3337,8 @@ def confirm_td_draft(state: BrowserState) -> None:
                     ask = quote.no_ask if quote is not None else None
                 if ask is None and not live and not brute:
                     note = with_kalshi(
-                        f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)"
+                        f"DRY-RUN BUY {side.upper()} {kalshi_bet_words(row, side)} "
+                        f"({row.ticker}) (no ask yet)"
                     )
                     SESSION_BETS.record_buy(
                         ticker=row.ticker,
@@ -4539,8 +4551,8 @@ def preview_venue_legs(state: BrowserState) -> list[dict[str, Any]]:
             {
                 "side": leg["side"],
                 "ticker": resolved.market_id,
-                "reason": leg["reason"],
-                "title": resolved.title or leg.get("title") or "",
+                "reason": resolved.title or intent.label,
+                "title": resolved.title or "",
                 "venue": "polymarket",
             }
         )
@@ -4567,12 +4579,20 @@ def format_draft_lines(state: BrowserState) -> list[str]:
     args = state.args
     lines = [paint(args, "ready", f"READY {len(legs)}")]
     for leg in legs:
-        label = leg["reason"] or leg["title"] or leg["ticker"]
-        venue = str(leg.get("venue") or venue_for_leg(
-            state,
-            str(leg["ticker"]),
-            next((r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()), None),
-        ))
+        row = next(
+            (r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()),
+            None,
+        )
+        venue = str(leg.get("venue") or venue_for_leg(state, str(leg["ticker"]), row))
+        if venue == "kalshi" and row is not None:
+            from sports_engine.intents import infer_intent as _infer
+            label = _infer(
+                row,
+                str(leg["side"] or "yes"),
+                game_code=state.game_code,
+            ).label or leg["reason"] or leg["title"] or leg["ticker"]
+        else:
+            label = leg["reason"] or leg["title"] or leg["ticker"]
         body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
         tag = paint(args, f"venue_{venue}", f"<{venue}>")
         lines.append(f"{body}  {tag}")
