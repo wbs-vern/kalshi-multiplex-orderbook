@@ -30,6 +30,28 @@ from ..intents import (
     BetIntent,
 )
 from ..catalog import (
+    NCAAF_GAME_SPREAD_SERIES,
+    NCAAF_GAME_TOTAL_SERIES,
+    NCAAF_GAME_WINNER_SERIES,
+    NCAAF_H_SPREAD_SERIES,
+    NCAAF_H_TEAM_TOTAL_SERIES,
+    NCAAF_H_TOTAL_SERIES,
+    NCAAF_H_WINNER_SERIES,
+    NCAAF_OT_SERIES,
+    NCAAF_Q_SPREAD_SERIES,
+    NCAAF_Q_TOTAL_SERIES,
+    NCAAF_Q_WINNER_SERIES,
+    NCAAF_TEAM_TOTAL_SERIES,
+    NFL_GAME_SPREAD_SERIES,
+    NFL_GAME_TOTAL_SERIES,
+    NFL_GAME_WINNER_SERIES,
+    NFL_H_SPREAD_SERIES,
+    NFL_H_TEAM_TOTAL_SERIES,
+    NFL_H_TOTAL_SERIES,
+    NFL_H_WINNER_SERIES,
+    NFL_Q_SPREAD_SERIES,
+    NFL_Q_WINNER_SERIES,
+    NFL_TEAM_TOTAL_SERIES,
     NHL_GAME_SPREAD_SERIES,
     NHL_GAME_TOTAL_SERIES,
     NHL_GAME_WINNER_SERIES,
@@ -38,6 +60,7 @@ from ..catalog import (
     NHL_P_TOTAL_SERIES,
     NHL_P_WINNER_SERIES,
     NHL_TEAM_TOTAL_SERIES,
+    Q_TOTAL_SERIES,
 )
 from ..models import BetSide
 from .base import ResolvedMarket, VenueResult
@@ -508,21 +531,53 @@ def markets_from_payload(
 
 
 def series_for_market(market: PolymarketMarket) -> str:
-    if market.kind == KIND_PERIOD_TOTAL and market.period:
-        return NHL_P_TOTAL_SERIES.get(int(market.period), "")
-    if market.kind == KIND_PERIOD_WINNER and market.period:
-        return NHL_P_WINNER_SERIES.get(int(market.period), "")
-    if market.kind == KIND_PERIOD_SPREAD and market.period:
-        return NHL_P_SPREAD_SERIES.get(int(market.period), "")
-    if market.kind == KIND_GAME_WINNER:
+    sport = (market.sport or "").lower()
+    kind = market.kind
+    period = int(market.period) if market.period else None
+    football = sport in {"ncaaf", "cfb", "nfl"} or kind.startswith("quarter_") or kind.startswith("half_")
+    if football and sport != "nhl":
+        college = sport != "nfl"
+        if kind == KIND_QUARTER_TOTAL and period:
+            return (NCAAF_Q_TOTAL_SERIES if college else Q_TOTAL_SERIES).get(period, "POLYMARKET")
+        if kind == KIND_QUARTER_WINNER and period:
+            return (NCAAF_Q_WINNER_SERIES if college else NFL_Q_WINNER_SERIES).get(period, "POLYMARKET")
+        if kind == KIND_QUARTER_SPREAD and period:
+            return (NCAAF_Q_SPREAD_SERIES if college else NFL_Q_SPREAD_SERIES).get(period, "POLYMARKET")
+        if kind == KIND_HALF_TOTAL and period:
+            return (NCAAF_H_TOTAL_SERIES if college else NFL_H_TOTAL_SERIES).get(period, "POLYMARKET")
+        if kind == KIND_HALF_WINNER and period:
+            return (NCAAF_H_WINNER_SERIES if college else NFL_H_WINNER_SERIES).get(period, "POLYMARKET")
+        if kind == KIND_HALF_SPREAD and period:
+            return (NCAAF_H_SPREAD_SERIES if college else NFL_H_SPREAD_SERIES).get(period, "POLYMARKET")
+        if kind == KIND_GAME_WINNER:
+            return NCAAF_GAME_WINNER_SERIES if college else NFL_GAME_WINNER_SERIES
+        if kind == KIND_GAME_SPREAD:
+            return NCAAF_GAME_SPREAD_SERIES if college else NFL_GAME_SPREAD_SERIES
+        if kind == KIND_GAME_TOTAL:
+            return NCAAF_GAME_TOTAL_SERIES if college else NFL_GAME_TOTAL_SERIES
+        if kind == KIND_TEAM_TOTAL:
+            half = (NCAAF_H_TEAM_TOTAL_SERIES if college else NFL_H_TEAM_TOTAL_SERIES).get(period or 0, "")
+            if half:
+                return half
+            return NCAAF_TEAM_TOTAL_SERIES if college else NFL_TEAM_TOTAL_SERIES
+        if kind == KIND_OVERTIME:
+            return NCAAF_OT_SERIES if college else "POLYMARKET"
+        return "POLYMARKET"
+    if kind == KIND_PERIOD_TOTAL and period:
+        return NHL_P_TOTAL_SERIES.get(period, "")
+    if kind == KIND_PERIOD_WINNER and period:
+        return NHL_P_WINNER_SERIES.get(period, "")
+    if kind == KIND_PERIOD_SPREAD and period:
+        return NHL_P_SPREAD_SERIES.get(period, "")
+    if kind == KIND_GAME_WINNER:
         return NHL_GAME_WINNER_SERIES
-    if market.kind == KIND_GAME_SPREAD:
+    if kind == KIND_GAME_SPREAD:
         return NHL_GAME_SPREAD_SERIES
-    if market.kind == KIND_GAME_TOTAL:
+    if kind == KIND_GAME_TOTAL:
         return NHL_GAME_TOTAL_SERIES
-    if market.kind == KIND_TEAM_TOTAL:
+    if kind == KIND_TEAM_TOTAL:
         return NHL_TEAM_TOTAL_SERIES
-    if market.kind == KIND_OVERTIME:
+    if kind == KIND_OVERTIME:
         return NHL_OT_SERIES
     return "POLYMARKET"
 

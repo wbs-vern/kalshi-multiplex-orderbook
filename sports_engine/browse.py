@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from .catalog import (
     find_player_first_td,
     football_team,
-    is_nhl_rows,
+    nhl_from_seed,
     player_last_names,
     resolve_game_team,
     team_abbrev_from_row,
@@ -51,9 +51,14 @@ class DraftPlay:
     clock: str | None = None
 
 
-def make_browse_session(game_code: str, rows: Sequence[Any]) -> SportsSession:
+def make_browse_session(
+    game_code: str,
+    rows: Sequence[Any],
+    *,
+    seed_series: str = "",
+) -> SportsSession:
     away, home = teams_from_rows(rows, game_code)
-    if is_nhl_rows(rows):
+    if nhl_from_seed(seed_series, rows):
         engines = [NhlGoalStrategy(rows), NhlPeriodStrategy(rows)]
     else:
         engines = [TdClusterStrategy(rows), FgLadderStrategy(rows), QuarterEndStrategy(rows)]

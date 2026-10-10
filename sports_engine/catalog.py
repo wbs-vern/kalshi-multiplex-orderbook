@@ -42,6 +42,11 @@ NHL_TEAM_ABBREVS = frozenset(
     }
 )
 TEAM_ABBREVS = NFL_TEAM_ABBREVS | NCAA_TEAM_ABBREVS | NHL_TEAM_ABBREVS
+POLY_LEAGUE_HEAD = frozenset({"NHL", "NFL", "NBA", "MLB", "NCAAF", "NCAAB", "CFB"})
+POLY_NCAA_ABBREV = {
+    "missr": "MIZZ",
+    "tamu": "TXAM",
+}
 Q_TOTAL_SERIES = {
     1: "KXNFL1QTOTAL",
     2: "KXNFL2QTOTAL",
@@ -146,7 +151,43 @@ def ticker_parts(ticker: str) -> tuple[str, str, str]:
     return parts[0], parts[1], "-".join(parts[2:])
 
 
+def _canon_poly_team(token: str) -> str:
+    raw = str(token or "").strip()
+    if not raw:
+        return raw.upper()
+    mapped = POLY_NCAA_ABBREV.get(raw.lower())
+    if mapped:
+        return mapped
+    up = raw.upper()
+    if up in TEAM_ABBREVS:
+        return up
+    hits = [code for code in NCAA_TEAM_ABBREVS if code.endswith(up) and len(code) <= len(up) + 1]
+    if len(hits) == 1:
+        return hits[0]
+    return up
+
+
+def teams_from_poly_slug(slug: str) -> tuple[str, str] | None:
+    parts = [p for p in re.split(r"[^a-z0-9]+", str(slug or "").lower()) if p]
+    if not parts or parts[0].upper() not in POLY_LEAGUE_HEAD:
+        return None
+    body = parts[1:]
+    if (
+        len(body) >= 5
+        and re.fullmatch(r"\d{4}", body[-3])
+        and re.fullmatch(r"\d{2}", body[-2])
+        and re.fullmatch(r"\d{2}", body[-1])
+    ):
+        body = body[:-3]
+    if len(body) != 2:
+        return None
+    return _canon_poly_team(body[0]), _canon_poly_team(body[1])
+
+
 def teams_from_game_code(game_code: str) -> tuple[str, str]:
+    poly = teams_from_poly_slug(game_code)
+    if poly is not None:
+        return poly
     text = str(game_code or "").upper().strip()
     tokens = [t for t in re.split(r"[^A-Z0-9]+", text) if t]
     codes = [t for t in tokens if t in TEAM_ABBREVS]
@@ -174,6 +215,26 @@ def is_college_rows(rows: Sequence[Any]) -> bool:
 
 def is_nhl_rows(rows: Sequence[Any]) -> bool:
     return any(str(row_series(row)).startswith("KXNHL") for row in rows)
+
+
+def sport_from_seed(seed: str, rows: Sequence[Any] | None = None) -> str:
+    text = str(seed or "").upper()
+    if text.startswith("KXNHL"):
+        return "nhl"
+    if text.startswith("KXNCAAF"):
+        return "ncaaf"
+    if text.startswith("KXNFL"):
+        return "nfl"
+    if rows:
+        if is_college_rows(rows):
+            return "ncaaf"
+        if is_nhl_rows(rows):
+            return "nhl"
+    return "nfl"
+
+
+def nhl_from_seed(seed: str, rows: Sequence[Any] | None = None) -> bool:
+    return sport_from_seed(seed, rows) == "nhl"
 
 
 def teams_from_rows(rows: Sequence[Any], game_code: str) -> tuple[str, str]:

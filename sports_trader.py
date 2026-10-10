@@ -117,7 +117,8 @@ from sports_engine.browse import (
 )
 from sports_engine.catalog import (
     is_college_rows,
-    is_nhl_rows,
+    nhl_from_seed,
+    sport_from_seed,
     resolve_game_team,
     row_series,
     tab_complete_team,
@@ -3222,9 +3223,7 @@ def _college_mode(state: BrowserState) -> bool:
 
 
 def _nhl_mode(state: BrowserState) -> bool:
-    if str(state.seed_series or "").upper().startswith("KXNHL"):
-        return True
-    return is_nhl_rows(state.rows)
+    return nhl_from_seed(state.seed_series, state.rows)
 
 
 def _sync_draft_intent(state: BrowserState) -> None:
@@ -4279,7 +4278,7 @@ def attach_venues(state: BrowserState) -> None:
     if "polymarket" not in names:
         return
     seed = str(state.seed_series or "").upper()
-    sport = "nhl" if seed.startswith("KXNHL") else "ncaaf" if seed.startswith("KXNCAAF") else "nfl"
+    sport = sport_from_seed(seed)
     aliases = {}
     if state.session is not None:
         st = state.session.state()
@@ -4336,7 +4335,7 @@ def make_headless_state(
         rows=rows,
         tracker=NullBookTracker(),
         args=args,
-        session=make_browse_session(game_code, rows),
+        session=make_browse_session(game_code, rows, seed_series=seed_series),
         mode="markets",
         category="all",
         script_mode=True,
@@ -4916,7 +4915,7 @@ def run_college_prompt(
         rows=rows,
         tracker=tracker,
         args=args,
-        session=make_browse_session(game_code, rows),
+        session=make_browse_session(game_code, rows, seed_series=seed_series),
         mode="markets",
         category="all",
     )
@@ -4930,10 +4929,12 @@ def run_college_prompt(
     else:
         args._color = bool(sys.stdout.isatty())
     banner_name = getattr(args, "banner", None)
-    if (not banner_name or str(banner_name) == "default") and (
-        str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
-    ):
-        banner_name = "hockey"
+    if not banner_name or str(banner_name) == "default":
+        sport = sport_from_seed(seed_series, rows)
+        if sport == "nhl":
+            banner_name = "hockey"
+        elif sport == "ncaaf":
+            banner_name = "football"
     banner = load_banner(banner_name)
     if banner:
         print(banner)
@@ -5045,7 +5046,7 @@ def run_browser(
         rows=rows,
         tracker=tracker,
         args=args,
-        session=make_browse_session(game_code, rows),
+        session=make_browse_session(game_code, rows, seed_series=seed_series),
     )
     attach_venues(state)
 
@@ -5858,7 +5859,7 @@ def main(argv: list[str] | None = None) -> int:
 
     poly_slug = venue_slugs.get("polymarket")
     if rows is None and poly_slug and "kalshi" not in venue_slugs:
-        sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+        sport = sport_from_seed(seed_series)
         _, poly_code = parse_game_input(poly_slug, backend="polymarket")
         eprint(f"discovery=polymarket_us events.retrieve_by_slug slug={poly_code}")
         event = retrieve_event_by_slug(poly_code)
@@ -5933,7 +5934,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             args._polymarket_event = event
-            sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+            sport = sport_from_seed(seed_series)
             poly_now = rows_from_polymarket_event(event, sport=sport)
             eprint_polymarket_hits(poly_now)
             eprint(
@@ -5944,7 +5945,7 @@ def main(argv: list[str] | None = None) -> int:
     poly_rows: list[MarketRow] = []
     poly_event = getattr(args, "_polymarket_event", None)
     if isinstance(poly_event, dict):
-        sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+        sport = sport_from_seed(seed_series)
         poly_rows = rows_from_polymarket_event(poly_event, sport=sport)
     elif names == ("polymarket",):
         poly_rows = list(rows or [])
@@ -6007,8 +6008,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.browse:
-        college = str(seed_series or "").upper().startswith("KXNCAAF") or is_college_rows(rows)
-        nhl = str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
+        sport = sport_from_seed(seed_series, rows)
+        college = sport == "ncaaf"
+        nhl = sport == "nhl"
         if college or nhl:
             kind = "NHL" if nhl else "NCAAF"
             eprint(

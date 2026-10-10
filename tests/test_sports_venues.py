@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from kalshi_sports_trader import (
     MarketRow,
     format_draft_lines,
+    format_game_stats,
     format_startup_lines,
     handle_prompt_line,
     make_headless_state,
@@ -39,6 +40,7 @@ from sports_engine.venues.polymarket import (
     parse_polymarket_game,
 )
 from sports_engine.venues.polymarket_client import unwrap_event
+from sports_engine.catalog import sport_from_seed, teams_from_game_code
 from sports_engine.venues.router import pair_venue_slugs, parse_backend_names
 from sports_trader import parse_game_input, rows_from_polymarket_event
 from tests.test_sports_nhl import args as nhl_args
@@ -170,6 +172,19 @@ class TestPolymarketDiscovery(unittest.TestCase):
     def test_parse_slug_not_kalshi_series(self) -> None:
         self.assertTrue(looks_polymarket_game("nhl-fla-ana-2026-10-04"))
         seed, slug = parse_polymarket_game("nhl-fla-ana-2026-10-04")
+        self.assertEqual(seed, "KXNHLGAME")
+        cfb_seed, cfb_slug = parse_polymarket_game("cfb-ga-ala-2026-10-10")
+        self.assertEqual(cfb_seed, "KXNCAAFGAME")
+        self.assertEqual(cfb_slug, "cfb-ga-ala-2026-10-10")
+        self.assertEqual(
+            parse_game_input("cfb-ga-ala-2026-10-10", backend="polymarket"),
+            ("KXNCAAFGAME", "cfb-ga-ala-2026-10-10"),
+        )
+        self.assertEqual(teams_from_game_code("cfb-ga-ala-2026-10-10"), ("UGA", "ALA"))
+        self.assertEqual(
+            sport_from_seed("KXNCAAFGAME", [_row("tsc-x", "KXNHLGAME", "win")]),
+            "ncaaf",
+        )
         self.assertEqual(seed, "KXNHLGAME")
         self.assertEqual(slug, "nhl-fla-ana-2026-10-04")
         seed2, code = parse_game_input(
@@ -545,6 +560,77 @@ class TestPolymarketVenue(unittest.TestCase):
         blob = "\n".join(format_draft_lines(state))
         self.assertIn("<polymarket>", blob)
         self.assertNotIn("<kalshi>", blob)
+
+    def test_poly_cfb_prompt_is_college_not_nhl(self) -> None:
+        ns = nhl_args()
+        ns.backend = "polymarket"
+        ns.color = "never"
+        state = make_headless_state(
+            seed_series="KXNCAAFGAME",
+            game_code="cfb-ga-ala-2026-10-10",
+            rows=[
+                MarketRow(
+                    ticker="atc-cfb-ga-ala-2026-10-10-winner-ga",
+                    title="Georgia wins",
+                    event_ticker="cfb-ga-ala-2026-10-10",
+                    series_ticker="KXNHLGAME",
+                    status="open",
+                    raw={"sportsMarketType": "football_team_full_game_winner"},
+                )
+            ],
+            args=ns,
+        )
+        line = format_game_stats(state)
+        self.assertIn("Q1", line)
+        self.assertIn("UGA", line)
+        self.assertIn("ALA", line)
+        self.assertNotIn("P1", line)
+        self.assertNotIn("AWAY", line)
+        self.assertTrue(any(
+            type(eng).__name__ == "FgLadderStrategy"
+            for eng in state.session.strategy_engine._strategies
+        ))
+
+    def test_ready_line_tags_polymarket_weblinks(self) -> None:
+        ns = nhl_args()
+        ns.backend = "polymarket"
+        ns.color = "never"
+        state = make_headless_state(
+            seed_series="KXNHLGAME",
+            game_code="nhl-fla-ana-2026-10-04",
+            rows=[
+                MarketRow(
+                    ticker="tsc-nhl-fla-ana-2026-10-04-p1-0pt5",
+                    title="1st period over 0.5",
+                    event_ticker="nhl-fla-ana-2026-10-04",
+                    series_ticker="KXNHL1PTOTAL",
+                    status="open",
+                    raw={
+                        "sportsMarketType": "hockey_team_first_period_total",
+                        "line": 0.5,
+                    },
+                )
+            ],
+            args=ns,
+        )
+        from sports_engine.browse import DraftPlay
+        from sports_engine.models import CandidateBet
+
+        cand = CandidateBet(
+            strategy_id="nhl_period",
+            market_id="tsc-nhl-fla-ana-2026-10-04-p1-0pt5",
+            side=BetSide.YES,
+            reason="YES — P1 over 0.5",
+        )
+        state.session.arming.observe([cand])
+        armed = state.session.arming.arm(cand.candidate_id, quantity=1)
+        state.draft = DraftPlay(
+            player="",
+            name_tokens=(),
+            kind="nhl_goal",
+            armed_ids=[armed.armed_id],
+            team="FLA",
+        )
         ns.verbose_weblinks = True
         ns.venue_slugs = {"polymarket": "nhl-fla-ana-2026-10-04"}
         linked = "\n".join(format_draft_lines(state))
