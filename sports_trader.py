@@ -3347,7 +3347,13 @@ def confirm_td_draft(state: BrowserState) -> None:
                 poly_skipped += 1
                 _note(f"ORDER SKIPPED: {result.note}")
                 continue
-            result = poly.submit(intent, resolved, quantity=qty, live=live)
+            result = poly.submit(
+                intent, resolved, quantity=qty, live=live, context=state.args
+            )
+            if result.status == "failed":
+                poly_skipped += 1
+                _note(f"ORDER STATUS: {result.note}")
+                continue
             poly_submitted += 1
             _note(f"ORDER SUBMITTING: {result.note}")
             _note(f"ORDER STATUS: {result.note}")
@@ -3395,8 +3401,9 @@ def confirm_td_draft(state: BrowserState) -> None:
     if want_poly:
         state.confirm_report["polymarket_submitted"] = poly_submitted
         state.confirm_report["polymarket_skipped"] = poly_skipped
+        poly_mode = "LIVE" if live else "dry-run"
         poly_bit = (
-            f" · POLYMARKET SUBMITTED {poly_submitted} SKIPPED {poly_skipped} (dry-run)"
+            f" · POLYMARKET SUBMITTED {poly_submitted} SKIPPED {poly_skipped} ({poly_mode})"
         )
     state.message = (
         f"SUBMITTED {len(submitted)} · SKIPPED {len(skipped)} · FAILED {len(failed)}"
@@ -4402,8 +4409,7 @@ def format_startup_lines(state: BrowserState) -> list[str]:
         n = len(getattr(state.polymarket, "markets", None) or [])
         body = paint(args, "muted", f"{ident}  {n} markets")
         tag = paint(args, "venue_polymarket", "<polymarket>")
-        poly_live = paint(args, "dry", "dry-run")
-        lines.append(f"{body}  {tag}  {poly_live}")
+        lines.append(f"{body}  {tag}  {live}")
     if not lines:
         lines.append(
             f"{paint(args, 'muted', f'{state.seed_series}-{state.game_code}  {len(state.rows)} markets')}  {live}"
@@ -5229,7 +5235,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Sports trader: one play language (f g, pend, td) across venues. "
             "Requires --demo or --prod for the Kalshi catalog. Default dry-run. "
-            "--live submits Kalshi orders only. Polymarket is always dry-run."
+            "--live submits Kalshi and Polymarket US orders."
         )
     )
 
@@ -5254,7 +5260,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Where to execute: kalshi, polymarket, all, or a CSV. "
             "Play commands stay the same. Missing venue markets skip. "
-            "Polymarket is dry-run only."
+            "--live submits both venues."
         ),
     )
     p.add_argument(
@@ -5630,11 +5636,8 @@ def main(argv: list[str] | None = None) -> int:
         eprint(f"error: {exc}")
         return 2
     args.venue_slugs = venue_slugs
-    if "polymarket" in names:
-        eprint(
-            "Polymarket US is dry-run only in this slice; --live never submits "
-            "Polymarket orders"
-        )
+    if "polymarket" in names and args.live:
+        eprint("Polymarket --live POSTs /v1/orders with config keys")
     mode = "LIVE" if args.live else "DRY-RUN"
     if args.count is not None and args.count <= 0:
         eprint("error: --count must be positive")

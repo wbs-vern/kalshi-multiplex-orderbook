@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Canonical intents + Polymarket dry-run venue. No network."""
+"""Canonical intents + Polymarket venue. No network."""
 
 from __future__ import annotations
 
+import base64
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -256,10 +258,31 @@ class TestPolymarketVenue(unittest.TestCase):
         resolved = venue.resolve(hit_intent)
         assert resolved is not None
         self.assertEqual(resolved.market_id, "fla-sj-p1-over-05")
-        result = venue.submit(hit_intent, resolved, quantity=1, live=True)
-        self.assertTrue(result.dry_run)
-        self.assertIn("DRY-RUN", result.note)
-        self.assertIn("live ignored", result.note)
+        dry = venue.submit(hit_intent, resolved, quantity=1, live=False)
+        self.assertTrue(dry.dry_run)
+        self.assertIn("DRY-RUN", dry.note)
+        self.assertNotIn("live ignored", dry.note)
+        from unittest.mock import patch
+        from sports_engine.venues.polymarket_auth import resolve_polymarket_auth
+
+        fake = resolve_polymarket_auth(
+            key_id="abc", secret_key=base64.b64encode(os.urandom(32)).decode(),
+            environ={}, config_dir=Path("/tmp"),
+        )
+        ctx = SimpleNamespace(_polymarket_auth=fake, brute_force=True, slippage_cents=1)
+        with patch(
+            "sports_engine.venues.polymarket_auth.create_order",
+            return_value={"id": "ord-1"},
+        ), patch(
+            "sports_engine.venues.polymarket_client.best_contract_ask",
+            return_value=None,
+        ):
+            live = venue.submit(
+                hit_intent, resolved, quantity=1, live=True, context=ctx
+            )
+        self.assertFalse(live.dry_run)
+        self.assertIn("POLYMARKET LIVE", live.note)
+        self.assertIn("ord-1", live.note)
         miss = infer_intent(
             _row("KXNHLOT-26OCT01FLASJ-1", "KXNHLOT", "overtime", 0.5),
             BetSide.YES,

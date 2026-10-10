@@ -40,7 +40,6 @@ chmod 600 ~/.config/kalshi-multiplex-orderbook/polymarket-secret-key.txt
 ```
 
 Env overrides: `POLYMARKET_KEY_ID` / `POLYMARKET_SECRET_KEY`.
-Catalog discovery stays public; keys are for `api.polymarket.us` (balances).
-`--live` still does not submit Polymarket orders.
+Catalog discovery stays public; keys are for `api.polymarket.us` (balances and `--live` orders).
 
 Never commit real key ids, secrets, or PEM files.

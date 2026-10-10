@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from sports_engine.venues.polymarket_auth import (
     auth_headers,
+    order_payload,
     resolve_polymarket_auth,
 )
 from check_api_keys import format_kalshi_balance, format_polymarket_balance
@@ -90,6 +91,19 @@ class TestPolymarketAuth(unittest.TestCase):
         self.assertIn("USD", text)
         self.assertIn("current=$50.50", text)
         self.assertNotIn("secret", text.lower())
+
+    def test_order_payload_yes_and_no(self) -> None:
+        yes = order_payload(
+            market_slug="abc", side="YES", quantity=2, contract_price=0.97
+        )
+        self.assertEqual(yes["intent"], "ORDER_INTENT_BUY_LONG")
+        self.assertEqual(yes["price"]["value"], "0.97")
+        self.assertEqual(yes["quantity"], 2)
+        no = order_payload(
+            market_slug="abc", side="NO", quantity=1, contract_price=0.97
+        )
+        self.assertEqual(no["intent"], "ORDER_INTENT_BUY_SHORT")
+        self.assertEqual(no["price"]["value"], "0.03")
 
     def _tmp(self):
         import tempfile

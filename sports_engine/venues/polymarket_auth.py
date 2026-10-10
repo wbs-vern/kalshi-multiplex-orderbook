@@ -49,6 +49,8 @@ KEY_ID_FILENAME = "polymarket-key-id.txt"
 SECRET_FILENAME = "polymarket-secret-key.txt"
 POLYMARKET_API_HOST = "https://api.polymarket.us"
 BALANCES_PATH = "/v1/account/balances"
+ORDERS_PATH = "/v1/orders"
+BRUTE_FORCE_USD = 0.97
 
 
 @dataclass
@@ -199,11 +201,13 @@ def signed_json_request(
     path: str,
     host: str = POLYMARKET_API_HOST,
     timeout_s: float = 15.0,
+    body: dict[str, Any] | None = None,
 ) -> Any:
     """Authenticated JSON call to api.polymarket.us. Never logs the secret."""
     url = str(host).rstrip("/") + path
     headers = auth_headers(auth, method, path)
-    req = urllib.request.Request(url, headers=headers, method=method.upper())
+    payload = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers=headers, method=method.upper())
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -213,6 +217,59 @@ def signed_json_request(
         raise RuntimeError(f"HTTP {exc.code} {path}: {body}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as extra:
         raise RuntimeError(f"{path}: {extra}") from extra
+
+
+def clamp_yes_price(value: float) -> float:
+    return min(0.99, max(0.01, round(float(value), 2)))
+
+
+def order_payload(
+    *,
+    market_slug: str,
+    side: str,
+    quantity: int,
+    contract_price: float,
+    tif: str = "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL",
+) -> dict[str, Any]:
+    """Limit BUY for YES or NO. price.value is always the YES/long price."""
+    side_u = str(side or "yes").strip().upper()
+    qty = max(1, int(quantity))
+    want = clamp_yes_price(contract_price)
+    if side_u == "NO":
+        intent = "ORDER_INTENT_BUY_SHORT"
+        yes_price = clamp_yes_price(1.0 - want)
+    else:
+        intent = "ORDER_INTENT_BUY_LONG"
+        yes_price = want
+    return {
+        "marketSlug": str(market_slug),
+        "type": "ORDER_TYPE_LIMIT",
+        "price": {"value": f"{yes_price:.2f}", "currency": "USD"},
+        "quantity": qty,
+        "tif": tif,
+        "intent": intent,
+        "manualOrderIndicator": "MANUAL_ORDER_INDICATOR_MANUAL",
+    }
+
+
+def create_order(
+    auth: ResolvedPolymarketAuth,
+    *,
+    market_slug: str,
+    side: str,
+    quantity: int,
+    contract_price: float,
+    host: str = POLYMARKET_API_HOST,
+) -> Any:
+    body = order_payload(
+        market_slug=market_slug,
+        side=side,
+        quantity=quantity,
+        contract_price=contract_price,
+    )
+    return signed_json_request(
+        auth, method="POST", path=ORDERS_PATH, host=host, body=body
+    )
 
 
 def get_account_balances(

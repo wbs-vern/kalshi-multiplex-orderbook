@@ -1,4 +1,4 @@
-"""Polymarket US venue. Discovery + mapping only; orders are always dry-run."""
+"""Polymarket US venue. Discovery + mapping; --live POSTs /v1/orders."""
 
 from __future__ import annotations
 
@@ -296,7 +296,7 @@ def series_for_market(market: PolymarketMarket) -> str:
 
 class PolymarketVenue:
     name = "polymarket"
-    dry_run_only = True
+    dry_run_only = False
     host = POLYMARKET_HOST
 
     def __init__(
@@ -387,19 +387,81 @@ class PolymarketVenue:
         context: Any | None = None,
     ) -> VenueResult:
         side = intent.side.value.upper()
-        note = (
-            f"POLYMARKET DRY-RUN BUY {side} {market.market_id} "
-            f"qty={quantity} ({intent.label or intent.kind})"
+        label = intent.label or intent.kind
+        if not live:
+            note = (
+                f"POLYMARKET DRY-RUN BUY {side} {market.market_id} "
+                f"qty={quantity} ({label})"
+            )
+            return VenueResult(
+                venue=self.name,
+                status="submitted",
+                intent=intent,
+                market_id=market.market_id,
+                note=note,
+                dry_run=True,
+            )
+        from .polymarket_auth import (
+            BRUTE_FORCE_USD,
+            create_order,
+            resolve_polymarket_auth,
         )
-        if live:
-            note += " · live ignored (polymarket dry-run only)"
+        from .polymarket_client import best_contract_ask
+
+        auth = getattr(context, "_polymarket_auth", None) if context is not None else None
+        if auth is None:
+            try:
+                auth = resolve_polymarket_auth(required=True)
+            except Exception as extra:  # noqa: BLE001
+                return VenueResult(
+                    venue=self.name,
+                    status="failed",
+                    intent=intent,
+                    market_id=market.market_id,
+                    note=f"POLYMARKET FAIL auth: {extra}",
+                    dry_run=True,
+                )
+        brute = bool(getattr(context, "brute_force", False)) if context is not None else False
+        slip = int(getattr(context, "slippage_cents", 1) or 0) if context is not None else 1
+        ask = best_contract_ask(market.market_id, side)
+        if brute or ask is None:
+            contract_price = BRUTE_FORCE_USD
+        else:
+            contract_price = min(0.99, max(0.01, round(ask + slip / 100.0, 2)))
+        try:
+            resp = create_order(
+                auth,
+                market_slug=market.market_id,
+                side=side,
+                quantity=quantity,
+                contract_price=contract_price,
+            )
+        except Exception as extra:  # noqa: BLE001
+            return VenueResult(
+                venue=self.name,
+                status="failed",
+                intent=intent,
+                market_id=market.market_id,
+                note=f"POLYMARKET FAIL BUY {side} {market.market_id}: {extra}",
+                dry_run=True,
+            )
+        order_id = ""
+        if isinstance(resp, dict):
+            order_id = str(resp.get("id") or "")
+        note = (
+            f"POLYMARKET LIVE BUY {side} {market.market_id} qty={quantity} "
+            f"limit={contract_price:.2f}"
+        )
+        if order_id:
+            note += f" id={order_id}"
+        note += f" ({label})"
         return VenueResult(
             venue=self.name,
             status="submitted",
             intent=intent,
             market_id=market.market_id,
             note=note,
-            dry_run=True,
+            dry_run=False,
         )
 
     def skip_missing(self, intent: BetIntent) -> VenueResult:
