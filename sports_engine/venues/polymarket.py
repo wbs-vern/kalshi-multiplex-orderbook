@@ -422,11 +422,17 @@ class PolymarketVenue:
                     dry_run=True,
                 )
         brute = bool(getattr(context, "brute_force", False)) if context is not None else False
+        if context is not None and getattr(context, "brute_price", None) is not None:
+            brute = True
         slip = int(getattr(context, "slippage_cents", 1) or 0) if context is not None else 1
         ask = None if brute else best_contract_ask(market.market_id, side)
         used_brute = brute or ask is None
         if used_brute:
-            contract_price = BRUTE_FORCE_USD
+            cents = getattr(context, "brute_price", None) if context is not None else None
+            if cents is None:
+                contract_price = BRUTE_FORCE_USD
+            else:
+                contract_price = min(0.99, max(0.01, int(cents) / 100.0))
         else:
             contract_price = min(0.99, max(0.01, round(ask + slip / 100.0, 2)))
         try:

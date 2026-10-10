@@ -269,7 +269,9 @@ class TestPolymarketVenue(unittest.TestCase):
             key_id="abc", secret_key=base64.b64encode(os.urandom(32)).decode(),
             environ={}, config_dir=Path("/tmp"),
         )
-        ctx = SimpleNamespace(_polymarket_auth=fake, brute_force=True, slippage_cents=1)
+        ctx = SimpleNamespace(
+            _polymarket_auth=fake, brute_force=True, brute_price=95, slippage_cents=1
+        )
         with patch(
             "sports_engine.venues.polymarket_auth.create_order",
             return_value={"id": "ord-1"},
@@ -282,7 +284,7 @@ class TestPolymarketVenue(unittest.TestCase):
             )
         self.assertFalse(live.dry_run)
         self.assertIn("POLYMARKET LIVE", live.note)
-        self.assertIn("brute-force limit=0.97", live.note)
+        self.assertIn("brute-force limit=0.95", live.note)
         self.assertIn("ord-1", live.note)
         miss = infer_intent(
             _row("KXNHLOT-26OCT01FLASJ-1", "KXNHLOT", "overtime", 0.5),

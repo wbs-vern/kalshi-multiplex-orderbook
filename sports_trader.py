@@ -922,6 +922,32 @@ def clamp_price_cents(cents: int) -> int:
     return max(1, min(99, int(cents)))
 
 
+def parse_brute_price(value: str) -> int:
+    """Cents 1..99. `97` and `0.97` are the same."""
+    text = str(value or "").strip().lower().replace("¢", "").replace("$", "")
+    if text.endswith("c"):
+        text = text[:-1].strip()
+    try:
+        number = float(text)
+    except ValueError as extra:
+        raise argparse.ArgumentTypeError(
+            f"--brute-price {value!r} is not a price (97 or 0.97)"
+        ) from extra
+    if number <= 0:
+        raise argparse.ArgumentTypeError("--brute-price must be positive")
+    cents = int(round(number * 100)) if number <= 1 else int(round(number))
+    if not 1 <= cents <= 99:
+        raise argparse.ArgumentTypeError("--brute-price must be 1..99c (or 0.01..0.99)")
+    return cents
+
+
+def brute_limit_cents(args: argparse.Namespace | None = None) -> int:
+    raw = getattr(args, "brute_price", None) if args is not None else None
+    if raw is None:
+        return BRUTE_FORCE_CENTS
+    return clamp_price_cents(int(raw))
+
+
 def with_kalshi(msg: str) -> str:
     text = str(msg or "")
     head = text.split(" ", 1)[0].upper()
@@ -1242,7 +1268,7 @@ def buy_yes_for_market(
     if count <= 0:
         return False, "ORDER ERROR: --count-yes must be positive"
 
-    brute = bool(getattr(args, "brute_force", False))
+    brute = bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None
     if args.live or not brute:
         try:
             resolve_auth_settings(args, required=True)
@@ -1251,12 +1277,12 @@ def buy_yes_for_market(
     ask = quote.yes_ask if quote is not None else None
     slip = int(getattr(args, "slippage_cents", 1) or 0)
     if brute:
-        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
+        limit_cents = brute_limit_cents(args)
     else:
         if ask is None:
             return False, (
                 f"ORDER BLOCKED {row.ticker}: no YES ask yet "
-                "(wait for book, or --brute-force for 97¢ IOC)"
+                f"(wait for book, or --brute-force for {brute_limit_cents(args)}¢ IOC)"
             )
         limit_cents = clamp_price_cents(int(ask) + slip)
     legacy = make_buy_yes_limit_payload(
@@ -1381,7 +1407,7 @@ def buy_no_for_market(
     count = effective_count_yes(args)
     if count <= 0:
         return False, "ORDER ERROR: --count-yes must be positive"
-    brute = bool(getattr(args, "brute_force", False))
+    brute = bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None
     if args.live or not brute:
         try:
             resolve_auth_settings(args, required=True)
@@ -1390,12 +1416,12 @@ def buy_no_for_market(
     ask = quote.no_ask if quote is not None else None
     slip = int(getattr(args, "slippage_cents", 1) or 0)
     if brute:
-        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
+        limit_cents = brute_limit_cents(args)
     else:
         if ask is None:
             return False, (
                 f"ORDER BLOCKED {row.ticker}: no NO ask yet "
-                "(wait for book, or --brute-force for 97¢ IOC)"
+                f"(wait for book, or --brute-force for {brute_limit_cents(args)}¢ IOC)"
             )
         limit_cents = clamp_price_cents(int(ask) + slip)
     legacy = make_buy_no_limit_payload(
@@ -3279,7 +3305,7 @@ def confirm_td_draft(state: BrowserState) -> None:
         return infer_intent(row, side, game_code=state.game_code, reason=str(reason or ""),) if row else None
 
     if not state.script_mode and want_kalshi:
-        brute = bool(getattr(state.args, "brute_force", False))
+        brute = bool(getattr(state.args, "brute_force", False)) or getattr(state.args, "brute_price", None) is not None
         tickers = [b.market_id for b in armed]
         if tickers and not brute:
             state.tracker.ensure_quotes(tickers, force=True)
@@ -5330,7 +5356,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             f"Skip the orderbook. BUY YES and BUY NO IOC at {BRUTE_FORCE_CENTS}c "
-            "for --count. SELL still prices from the live book."
+            "(or --brute-price) for --count. SELL still prices from the live book."
+        ),
+    )
+    p.add_argument(
+        "--brute-price",
+        type=parse_brute_price,
+        default=None,
+        help=(
+            f"IOC limit with --brute-force instead of {BRUTE_FORCE_CENTS}c. "
+            "Cents or dollars: 95 or 0.95. Implies --brute-force."
         ),
     )
     p.add_argument(
@@ -5652,17 +5687,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.slippage_cents < 0:
         eprint("error: --slippage-cents must be >= 0")
         return 2
+    if getattr(args, "brute_price", None) is not None:
+        args.brute_force = True
     brute = bool(getattr(args, "brute_force", False))
+    brute_cents = brute_limit_cents(args)
     if brute:
         eprint(
             f"BRUTE-FORCE: BUY YES/NO x{effective_count_yes(args)} "
-            f"IOC {BRUTE_FORCE_CENTS}c (no book). SELL still uses the book."
+            f"IOC {brute_cents}c (no book). SELL still uses the book."
         )
     if args.live:
         eprint(
             f"LIVE mode: Enter on a market will BUY YES x{effective_count_yes(args)} "
             + (
-                f"IOC {BRUTE_FORCE_CENTS}c."
+                f"IOC {brute_cents}c."
                 if brute
                 else f"(ask+{args.slippage_cents}c IOC). Prefer --demo for first tests."
             )

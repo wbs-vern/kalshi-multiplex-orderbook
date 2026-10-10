@@ -4,6 +4,7 @@ import base64
 import os
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from sports_engine.venues.polymarket_auth import (
     auth_headers,
     order_payload,
@@ -104,6 +105,15 @@ class TestPolymarketAuth(unittest.TestCase):
         )
         self.assertEqual(no["intent"], "ORDER_INTENT_BUY_SHORT")
         self.assertEqual(no["price"]["value"], "0.03")
+
+    def test_parse_brute_price(self) -> None:
+        from sports_trader import brute_limit_cents, parse_brute_price
+
+        self.assertEqual(parse_brute_price("97"), 97)
+        self.assertEqual(parse_brute_price("0.95"), 95)
+        self.assertEqual(parse_brute_price("95c"), 95)
+        self.assertEqual(brute_limit_cents(SimpleNamespace()), 97)
+        self.assertEqual(brute_limit_cents(SimpleNamespace(brute_price=90)), 90)
 
     def _tmp(self):
         import tempfile
