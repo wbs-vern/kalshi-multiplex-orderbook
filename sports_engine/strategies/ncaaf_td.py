@@ -1,7 +1,7 @@
 """College team TD cluster. No player props.
 
 A TD is 6: arm first-team YES/NO, Q/H overs the +6 newly clears, optional
-D/ST, and receiving ladder from 2+.
+D/ST, and receiving ladder rungs a rec TD newly clears (1+, then 2+, …).
 """
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ from ..catalog import (
     NCAAF_H_TEAM_TOTAL_SERIES,
     NCAAF_H_TOTAL_SERIES,
     NCAAF_Q_TOTAL_SERIES,
-    find_ncaaf_team_rec_td,
     market_id,
     ncaaf_dst_td_row,
     ncaaf_first_td_rows,
     overs_cleared_by,
+    row_floor,
     resolve_game_team,
     team_abbrev_from_row,
 )
@@ -105,13 +105,19 @@ def preview_ncaaf_td(
                 add(row, BetSide.YES, f"YES — {team} 1H over {row_floor_label(row)}")
 
     if intent == "receiving":
-        rec_now = game_state.team_rec_tds.get(team.lower(), 0)
-        rec_next = rec_now + 1
-        if rec_next >= 2:
-            rec_row = find_ncaaf_team_rec_td(
-                rows, team, 0.5 + float(rec_next - 1), game_state.game_code
-            )
-            add(rec_row, BetSide.YES, f"YES — {team} {rec_next}+ receiving TDs")
+        rec_now = float(game_state.team_rec_tds.get(team.lower(), 0))
+        for row in overs_cleared_by(
+            rows,
+            "KXNCAAFTEAMRECTD",
+            before=rec_now,
+            after=rec_now + 1.0,
+            game_code=game_state.game_code,
+            team=team,
+            sent=sent_ids,
+        ):
+            fl = row_floor(row) or 0.5
+            n = int(fl + 0.5)
+            add(row, BetSide.YES, f"YES — {team} {n}+ receiving TDs")
 
     return out
 

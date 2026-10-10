@@ -2943,7 +2943,7 @@ Modes (vim-style)
   then `pat`         PAT good: add this-Q over 6.5
   `fg m` then Enter  arm this game's team FG ladder (m→MIA, k→KC). Confirm Enter sends.
   NCAAF `/ f td`     team TD: first-TD YES/NOs + Q/H overs a 6-pt score clears.
-                     `re` = receiving (2+ ladder). `d` = also D/ST. Confirm Enter sends.
+                     `re` = receiving (1+/2+ as they clear). `d` = also D/ST. Confirm Enter sends.
   `/ pat` `/ 2pt`    after a TD: +1 or +2 and arm newly crossed Q/H/game/team totals.
   `/ nopat` `/ no2pt` miss: no points, close the extra-point window.
   `/ qend`           end this quarter (no TIME mode). Winner YES, loser/tie NO,
@@ -4336,7 +4336,7 @@ NCAAF prompt  (no market list, no /)
   f td          arm Florida TD bundle
   f fg          Florida FG +3 and newly cleared totals
   f saf         Florida defense safety +2 and newly cleared totals
-  f td re       receiving (2+ on the next rec)
+  f td re       receiving (1+ / 2+ as they clear)
   f td d        plus D/ST
   pat / 2pt     extra point after a sent TD
   nopat / no2pt miss
