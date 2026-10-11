@@ -14,6 +14,7 @@ KIND_QEND = frozenset({"qend", "endq", "endqtr"})
 KIND_GOAL = frozenset({"g", "goal", "goals"})
 KIND_PEND = frozenset({"pend", "endp", "endperiod"})
 KIND_OT = frozenset({"ot", "overtime"})
+KIND_PP = frozenset({"pp"})
 INTENT_REC = frozenset({"re", "rec", "recv", "receiving"})
 INTENT_RUSH = frozenset({"ru", "rush", "rushing"})
 INTENT_DEF = frozenset({"d", "def", "dst", "st"})
@@ -24,7 +25,7 @@ NO_2PT_TOKENS = frozenset({"no2pt", "miss2pt"})
 EXTRA_TOKENS = PAT_TOKENS | TWO_PT_TOKENS | NO_PAT_TOKENS | NO_2PT_TOKENS
 RESERVED = (
     KIND_TD | KIND_FG | KIND_SAF | KIND_QEND | KIND_GOAL | KIND_PEND | KIND_OT
-    | INTENT_REC | INTENT_RUSH | INTENT_DEF | EXTRA_TOKENS
+    | KIND_PP | INTENT_REC | INTENT_RUSH | INTENT_DEF | EXTRA_TOKENS
 )
 
 
@@ -36,6 +37,7 @@ class PlayQuery:
     pat: bool = False
     extra: str | None = None  # pat | 2pt | nopat | no2pt
     clock: str | None = None  # elapsed MM:SS
+    pp: bool = False
     raw: str = ""
 
     def is_complete_td(self) -> bool:
@@ -83,6 +85,7 @@ def parse_play_query(text: str) -> PlayQuery:
     pat = False
     extra: str | None = None
     clock: str | None = None
+    pp = False
     name: list[str] = []
     for tok in raw.lower().split():
         if tok in INTENT_REC:
@@ -105,6 +108,8 @@ def parse_play_query(text: str) -> PlayQuery:
             kind = "pend"
         elif tok in KIND_OT:
             kind = "ot"
+        elif tok in KIND_PP:
+            pp = True
         elif tok in NO_PAT_TOKENS:
             extra = "nopat"
         elif tok in NO_2PT_TOKENS:
@@ -125,6 +130,7 @@ def parse_play_query(text: str) -> PlayQuery:
         pat=pat,
         extra=extra,
         clock=clock,
+        pp=pp,
         raw=raw,
     )
 

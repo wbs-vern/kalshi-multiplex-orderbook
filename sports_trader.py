@@ -114,6 +114,7 @@ from sports_engine.browse import (
 )
 from sports_engine.catalog import (
     is_college_rows,
+    is_nfl_rows,
     is_nhl_rows,
     resolve_game_team,
     row_series,
@@ -3032,6 +3033,7 @@ class BrowserState:
     order_echo: list[str] = field(default_factory=list)
     confirm_report: dict[str, int] = field(default_factory=dict)
     polymarket: Any = None
+    pp_mode: bool = False
 
     def market_available(self, row: MarketRow) -> bool:
         if self.session is None:
@@ -3041,7 +3043,11 @@ class BrowserState:
             return False
         st = self.session.state()
         series = row_series(row)
-        if st.game_tds >= 1 and series in {"KXNFLFIRSTTD", "KXNCAAFFIRSTTDTEAM"}:
+        if st.game_tds >= 1 and series in {
+            "KXNFLFIRSTTD",
+            "KXNFLFIRSTTDTEAM",
+            "KXNCAAFFIRSTTDTEAM",
+        }:
             return False
         return True
 
@@ -3182,6 +3188,65 @@ def _nhl_mode(state: BrowserState) -> bool:
     if str(state.seed_series or "").upper().startswith("KXNHL"):
         return True
     return is_nhl_rows(state.rows)
+
+
+def _nfl_mode(state: BrowserState) -> bool:
+    if str(state.seed_series or "").upper().startswith("KXNFL"):
+        return True
+    return is_nfl_rows(state.rows)
+
+
+def _team_play_mode(state: BrowserState) -> bool:
+    """CFB-style team fg/td on the > prompt. NFL --script FILTER keeps the FG ladder."""
+    if _nhl_mode(state) or bool(getattr(state, "pp_mode", False)):
+        return False
+    if _college_mode(state):
+        return True
+    if _nfl_mode(state):
+        return not bool(getattr(state, "script_mode", False))
+    return False
+
+
+def prompt_marker(state: BrowserState) -> str:
+    if bool(getattr(state, "pp_mode", False)):
+        who = str(getattr(state, "committed_player", "") or "").strip().lower()
+        if who:
+            return f"pp {who}> "
+        return "pp> "
+    return "> "
+
+
+def _install_prompt_completer(state: BrowserState) -> None:
+    """Tab completes player last names in pp>, teams otherwise."""
+    try:
+        import readline
+    except ImportError:
+        return
+
+    def complete(text: str, idx: int) -> str | None:
+        needle = str(text or "").lower()
+        if bool(getattr(state, "pp_mode", False)):
+            names = catalog_player_names(state.rows)
+            hits = [n for n in names if n.lower().startswith(needle)]
+        elif state.session is not None:
+            st = state.session.state()
+            hits = [
+                t.lower()
+                for t in (st.away, st.home)
+                if t and t.lower().startswith(needle)
+            ]
+        else:
+            hits = []
+        try:
+            return hits[idx]
+        except IndexError:
+            return None
+
+    readline.set_completer(complete)
+    readline.set_completer_delims(" \t\n")
+    readline.parse_and_bind("tab: complete")
+    readline.parse_and_bind("set completion-ignore-case on")
+    readline.parse_and_bind("set show-all-if-ambiguous on")
 
 
 def _sync_draft_intent(state: BrowserState) -> None:
@@ -3412,7 +3477,8 @@ def confirm_td_draft(state: BrowserState) -> None:
 def handle_filter_tab(state: BrowserState) -> None:
     q = parse_play_query(state.filter_text)
     if state.session is not None and (
-        q.kind in {"fg", "saf"} or (_college_mode(state) and q.kind in {None, "td", "fg", "saf"})
+        (q.kind in {"fg", "saf"} and not bool(getattr(state, "pp_mode", False)))
+        or (_team_play_mode(state) and q.kind in {None, "td", "fg", "saf"})
     ):
         st = state.session.state()
         new_text, hits = tab_complete_team(state.filter_text, [st.away, st.home])
@@ -3460,6 +3526,19 @@ def handle_filter_tab(state: BrowserState) -> None:
 
 def handle_filter_enter(state: BrowserState) -> None:
     q = parse_play_query(state.filter_text)
+    if q.pp:
+        state.pp_mode = True
+        if q.kind is None and not q.name_tokens:
+            state.message = "pp>  tab completes last names · then td re / td ru"
+            return
+    if (
+        bool(getattr(state, "pp_mode", False))
+        and state.committed_player
+        and q.kind == "td"
+        and not q.name_tokens
+    ):
+        state.filter_text = f"{state.committed_player} {state.filter_text}"
+        q = parse_play_query(state.filter_text)
     if state.draft is not None:
         confirm_td_draft(state)
         return
@@ -3568,13 +3647,32 @@ def handle_filter_enter(state: BrowserState) -> None:
         state.message = msg
         _log_script_draft(state)
         return
-    if q.kind == "td" and _college_mode(state) and state.session is not None:
+    if q.kind in {"fg", "saf", "qend"} and bool(getattr(state, "pp_mode", False)):
+        state.pp_mode = False
+    if (
+        q.kind == "td"
+        and state.session is not None
+        and not q.pp
+        and q.name_tokens
+        and resolve_game_team(
+            q.name_tokens[0],
+            state.session.state().away,
+            state.session.state().home,
+        )
+    ):
+        state.pp_mode = False
+    if q.kind == "td" and _team_play_mode(state) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"td which team? {st.away.lower()} / {st.home.lower()}"
             return
         team = resolve_game_team(q.name_tokens[0], st.away, st.home)
         if not team:
+            if _nfl_mode(state):
+                state.message = (
+                    f"td which team? {st.away.lower()} / {st.home.lower()} · or pp for player"
+                )
+                return
             handle_filter_tab(state)
             return
         draft, _cands, msg = arm_ncaaf_td_draft(
@@ -3614,7 +3712,7 @@ def handle_filter_enter(state: BrowserState) -> None:
         state.message = msg
         _log_script_draft(state)
         return
-    if q.kind == "fg" and _college_mode(state) and state.session is not None:
+    if q.kind == "fg" and _team_play_mode(state) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"fg which team? {st.away.lower()} / {st.home.lower()}"
@@ -3670,12 +3768,17 @@ def handle_filter_enter(state: BrowserState) -> None:
         _log_script_draft(state)
         return
     if q.name_tokens and q.kind is None and q.intent is None:
-        if _college_mode(state) and state.session is not None:
+        if _team_play_mode(state) and state.session is not None:
             st = state.session.state()
             team = resolve_game_team(q.name_tokens[0], st.away, st.home)
             if team:
                 state.filter_text = team.lower() + " "
                 state.message = f"team {team} · type td then Enter"
+                return
+            if _nfl_mode(state) and not bool(getattr(state, "pp_mode", False)):
+                state.message = (
+                    f"team? {st.away.lower()} / {st.home.lower()} · pp for player"
+                )
                 return
         hits, display = unique_player_rows(state.rows, q.name_tokens)
         if display:
@@ -4349,6 +4452,23 @@ NCAAF prompt  (no market list, no /)
   q             quit
 """.strip()
 
+NFL_PROMPT_HELP = """
+NFL prompt  (no market list, no /)
+  k fg          Kansas City FG +3 and newly cleared totals
+  k td          KC first TD + Q/H overs a +6 clears
+  k saf         KC safety +2 and newly cleared totals
+  pp            drop into pp> ; Tab last names, Enter, then td re / td ru
+  pp watson td re
+  pat / 2pt     extra point after a sent TD
+  qend          end this quarter (Q2 also 1H)
+  o             orders
+  rb            undo last play, then y/n to sell those legs
+  empty Enter   send the armed bundle
+  c             cancel armed bundle / pp (not sent)
+  save NAME     snapshot score/plays/sent markets (no orders)
+  q             quit
+""".strip()
+
 NHL_PROMPT_HELP = """
 NHL prompt  (no market list, no /)
   fl g          Florida goal +1 and newly cleared overs
@@ -4679,7 +4799,11 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
     if low in {"q", "quit", "exit"}:
         return ["quit"]
     if low in {"h", "help", "?"}:
-        return [NHL_PROMPT_HELP if _nhl_mode(state) else PROMPT_HELP]
+        if _nhl_mode(state):
+            return [NHL_PROMPT_HELP]
+        if _nfl_mode(state):
+            return [NFL_PROMPT_HELP]
+        return [PROMPT_HELP]
     if low in {"o", "orders"}:
         return format_order_lines(state)
     if low in {"rb", "rollback"}:
@@ -4702,7 +4826,11 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             state.rollback_offer = play
         return lines
     if low in {"c", "x", "cancel"}:
+        was_pp = bool(getattr(state, "pp_mode", False))
+        state.pp_mode = False
         if state.draft is None:
+            if was_pp:
+                return ["cancelled pp"]
             return ["nothing to cancel"]
         cmd = (state.last_play_raw or state.filter_text or "").strip()
         cancel_prompt_draft(state)
@@ -4819,10 +4947,12 @@ def run_college_prompt(
     else:
         args._color = bool(sys.stdout.isatty())
     banner_name = getattr(args, "banner", None)
-    if (not banner_name or str(banner_name) == "default") and (
-        str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
-    ):
-        banner_name = "hockey"
+    if not banner_name or str(banner_name) == "default":
+        seed = str(seed_series or "").upper()
+        if seed.startswith("KXNHL") or is_nhl_rows(rows):
+            banner_name = "hockey"
+        elif seed.startswith("KXNCAAF") or seed.startswith("KXNFL") or is_college_rows(rows) or is_nfl_rows(rows):
+            banner_name = "football"
     banner = load_banner(banner_name)
     if banner:
         print(banner)
@@ -4847,11 +4977,12 @@ def run_college_prompt(
             f"{format_game_stats(state)}"
         )
         print(f"loaded {saved.get('_name')} · {format_game_stats(state)}")
+    _install_prompt_completer(state)
     try:
         while True:
             print(format_game_stats(state))
             try:
-                line = input(paint(args, "prompt", "> "))
+                line = input(paint(args, "prompt", prompt_marker(state)))
             except EOFError:
                 print()
                 break
@@ -5881,8 +6012,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.browse:
         college = str(seed_series or "").upper().startswith("KXNCAAF") or is_college_rows(rows)
         nhl = str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
-        if college or nhl:
-            kind = "NHL" if nhl else "NCAAF"
+        nfl = str(seed_series or "").upper().startswith("KXNFL") or is_nfl_rows(rows)
+        if college or nhl or nfl:
+            kind = "NHL" if nhl else "NCAAF" if college else "NFL"
             eprint(
                 f"discovered {len(rows)} markets across {len(hits)} series "
                 f"in {elapsed:.1f}s; {kind} prompt ({args.kalshi_env}/{mode})"
