@@ -60,11 +60,12 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
+from sports_engine.kalshi_batch import KalshiPending, run_kalshi_batch as _run_kalshi_batch
 from sports_engine.banner import load_banner
 from sports_engine.intents import infer_intent
 from sports_engine.models import BetSide
@@ -1229,147 +1230,174 @@ def effective_count_yes(args: argparse.Namespace) -> int:
     return int(getattr(args, "count", 1) or 1)
 
 
+
+def prepare_kalshi_buy(
+    *,
+    args: argparse.Namespace,
+    row: "MarketRow",
+    quote: "QuoteSnap | None",
+    side: str,
+) -> KalshiPending:
+    """Build a BUY payload. No HTTP."""
+    side_u = str(side or "yes").strip().lower()
+    if side_u not in {"yes", "no"}:
+        side_u = "yes"
+    count = effective_count_yes(args)
+    title = row.title or row.yes_sub_title or ""
+    if count <= 0:
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary="", title=title,
+            count=count, limit_cents=None, v2=None, live=False,
+            error="ORDER ERROR: --count-yes must be positive",
+        )
+    brute = bool(getattr(args, "brute_force", False))
+    live = bool(getattr(args, "live", False))
+    ask = quote.yes_ask if quote is not None else None
+    if side_u == "no":
+        ask = quote.no_ask if quote is not None else None
+    slip = int(getattr(args, "slippage_cents", 1) or 0)
+    if brute:
+        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
+    elif ask is None and not live:
+        summary = with_kalshi(f"DRY-RUN BUY {side_u.upper()} {row.ticker} (no ask yet)")
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary=summary, title=title,
+            count=count, limit_cents=None, v2=None, live=False,
+        )
+    elif ask is None:
+        bit = "YES" if side_u == "yes" else "NO"
+        extra = " (wait for book / ensure market is on-screen)" if side_u == "yes" else ""
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary="", title=title,
+            count=count, limit_cents=None, v2=None, live=False,
+            error=f"ORDER BLOCKED {row.ticker}: no {bit} ask yet{extra}",
+        )
+    else:
+        limit_cents = clamp_price_cents(int(ask) + slip)
+    if live or not brute:
+        try:
+            resolve_auth_settings(args, required=True)
+        except Exception as extra:  # noqa: BLE001
+            return KalshiPending(
+                ticker=row.ticker, side=side_u, summary="", title=title,
+                count=count, limit_cents=limit_cents, v2=None, live=False,
+                error=f"ORDER ERROR auth: {extra}",
+            )
+    tif = str(getattr(args, "time_in_force", "immediate_or_cancel"))
+    if side_u == "no":
+        legacy = make_buy_no_limit_payload(
+            ticker=row.ticker, count=count, no_limit_cents=limit_cents, time_in_force=tif,
+        )
+    else:
+        legacy = make_buy_yes_limit_payload(
+            ticker=row.ticker, count=count, yes_limit_cents=limit_cents, time_in_force=tif,
+        )
+    try:
+        v2 = make_event_order_v2_payload(legacy)
+    except Exception as extra:  # noqa: BLE001
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary="", title=title,
+            count=count, limit_cents=limit_cents, v2=None, live=False,
+            error=f"ORDER ERROR payload: {extra}",
+        )
+    mode = "LIVE" if live else "DRY-RUN"
+    if brute:
+        summary = with_kalshi(
+            f"{mode} BUY {side_u.upper()} {row.ticker} count={count} "
+            f"brute-force limit={fmt_cents(limit_cents)}"
+            + (f" tif={tif}" if side_u == "yes" else "")
+        )
+    else:
+        extra = f" slip=+{slip}c tif={tif}" if side_u == "yes" else ""
+        summary = with_kalshi(
+            f"{mode} BUY {side_u.upper()} {row.ticker} count={count} "
+            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}{extra}"
+        )
+    ORDER_LOG.record(
+        summary, kind="order_built", detail=f"payload_v2={json.dumps(v2, sort_keys=True)}",
+        ticker=row.ticker, mode=mode, live=live, ok=None if live else True,
+    )
+    return KalshiPending(
+        ticker=row.ticker, side=side_u, summary=summary, title=title,
+        count=count, limit_cents=limit_cents, v2=v2, live=live,
+    )
+
+
+def _finish_kalshi_live(item: KalshiPending, info: dict[str, Any] | None, err: BaseException | None) -> tuple[bool, str]:
+    if err is not None:
+        fail = f"ORDER FAIL {item.ticker}: {err}"
+        ORDER_LOG.record(fail, kind="order_error", detail=str(err), ticker=item.ticker, mode="LIVE", live=True, ok=False)
+        return False, fail
+    info = info or {}
+    http_status = info.get("http_status")
+    resp = info.get("response")
+    resp_s = json.dumps(resp, default=str)[:800]
+    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, item.count)
+    if ok:
+        msg = with_kalshi(
+            f"LIVE SENT HTTP={http_status} BUY {item.side.upper()} {item.ticker} "
+            f"count={item.count} limit={fmt_cents(item.limit_cents)}{fill}"
+        )
+    else:
+        msg = with_kalshi(
+            f"LIVE REJECT BUY {item.side.upper()} {item.ticker} http={http_status}{fill}"
+        )
+    ORDER_LOG.record(
+        msg, kind="order_response", detail=f"http={http_status} body={resp_s}",
+        ticker=item.ticker, mode="LIVE", live=True, ok=ok,
+        http_status=http_status if isinstance(http_status, int) else None,
+    )
+    filled, _src = extract_filled_count_from_submit_info(info, item.count)
+    if ok and filled and filled > 0:
+        SESSION_BETS.record_buy(
+            ticker=item.ticker, title=item.title, count=int(filled),
+            limit_cents=item.limit_cents, live=True, dry_run=False, note=msg, side=item.side,
+        )
+    return ok, msg
+
+
+def run_kalshi_batch(
+    args: argparse.Namespace,
+    items: Sequence[KalshiPending],
+    *,
+    echo: Callable[[str], None] | None = None,
+) -> list[tuple[KalshiPending, bool, str]]:
+    echo_fn = echo or (lambda line: _echo_order(args, line))
+
+    def _record_dry(item: KalshiPending) -> None:
+        SESSION_BETS.record_buy(
+            ticker=item.ticker, title=item.title, count=item.count,
+            limit_cents=item.limit_cents, live=False, dry_run=True,
+            note=item.summary, side=item.side,
+        )
+
+    def _post(item: KalshiPending) -> dict[str, Any]:
+        return signed_json_request(
+            args, method="POST", path="/trade-api/v2/portfolio/events/orders",
+            body=item.v2, timeout=float(getattr(args, "order_submit_timeout", 10.0)),
+        )
+
+    if any(item.live and item.v2 and not item.error for item in items):
+        resolve_auth_settings(args, required=True)
+        if getattr(args, "_raw_rest_private_key", None) is None:
+            args._raw_rest_private_key = load_pem_private_key(args._auth_private_key_file)
+
+    return _run_kalshi_batch(
+        items, echo=echo_fn, post=_post, finish_live=_finish_kalshi_live, record_dry=_record_dry,
+    )
+
+
 def buy_yes_for_market(
     *,
     args: argparse.Namespace,
     row: "MarketRow",
     quote: "QuoteSnap | None",
 ) -> tuple[bool, str]:
-    """BUY YES for --count-yes contracts. Dry-run unless --live.
-
-    Prices from live YES ask + slippage (default 1c), IOC limit via V2 events API.
-    """
-    count = effective_count_yes(args)
-    if count <= 0:
-        return False, "ORDER ERROR: --count-yes must be positive"
-
-    brute = bool(getattr(args, "brute_force", False))
-    if args.live or not brute:
-        try:
-            resolve_auth_settings(args, required=True)
-        except Exception as extra:  # noqa: BLE001
-            return False, f"ORDER ERROR auth: {extra}"
-    ask = quote.yes_ask if quote is not None else None
-    slip = int(getattr(args, "slippage_cents", 1) or 0)
-    if brute:
-        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
-    else:
-        if ask is None:
-            return False, (
-                f"ORDER BLOCKED {row.ticker}: no YES ask yet "
-                "(wait for book / ensure market is on-screen)"
-            )
-        limit_cents = clamp_price_cents(int(ask) + slip)
-    legacy = make_buy_yes_limit_payload(
-        ticker=row.ticker,
-        count=count,
-        yes_limit_cents=limit_cents,
-        time_in_force=str(getattr(args, "time_in_force", "immediate_or_cancel")),
-    )
-    try:
-        v2 = make_event_order_v2_payload(legacy)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"ORDER ERROR payload: {exc}"
-
-    mode = "LIVE" if args.live else "DRY-RUN"
-    if brute:
-        summary = with_kalshi(
-            f"{mode} BUY YES {row.ticker} count={count} "
-            f"brute-force limit={fmt_cents(limit_cents)} tif={legacy['time_in_force']}"
-        )
-    else:
-        summary = with_kalshi(
-            f"{mode} BUY YES {row.ticker} count={count} "
-            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)} "
-            f"slip=+{slip}c tif={legacy['time_in_force']}"
-        )
-
-    # Memory-only during submit (no disk I/O, no stderr spam that breaks TUI).
-    detail = f"payload_v2={json.dumps(v2, sort_keys=True)}"
-    ORDER_LOG.record(
-        summary,
-        kind="order_built",
-        detail=detail,
-        ticker=row.ticker,
-        mode=mode,
-        live=bool(args.live),
-        ok=None if args.live else True,
-    )
-    _echo_order(args, f"ORDER SUBMITTING: {summary}")
-
-    if not args.live:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=count,
-            limit_cents=limit_cents,
-            live=False,
-            dry_run=True,
-            note=summary,
-        )
-        status = summary + " (not submitted; memory-log)"
-        _echo_order(args, f"ORDER STATUS: {status}")
-        return True, status
-
-    try:
-        info = signed_json_request(
-            args,
-            method="POST",
-            path="/trade-api/v2/portfolio/events/orders",
-            body=v2,
-            timeout=float(getattr(args, "order_submit_timeout", 10.0)),
-        )
-    except Exception as exc:  # noqa: BLE001
-        fail = f"ORDER FAIL {row.ticker}: {exc}"
-        ORDER_LOG.record(
-            fail,
-            kind="order_error",
-            detail=str(exc),
-            ticker=row.ticker,
-            mode=mode,
-            live=True,
-            ok=False,
-        )
-        _echo_order(args, f"ORDER STATUS: {fail}")
-        return False, fail
-
-    http_status = info.get("http_status")
-    resp = info.get("response")
-    resp_s = json.dumps(resp, default=str)[:800]
-    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
-    fill = _fill_text(info, count)
-    if ok:
-        msg = with_kalshi(
-            f"LIVE SENT HTTP={http_status} BUY YES {row.ticker} count={count} "
-            f"limit={fmt_cents(limit_cents)}{fill}"
-        )
-    else:
-        msg = with_kalshi(
-            f"LIVE REJECT BUY YES {row.ticker} http={http_status}{fill}"
-        )
-    ORDER_LOG.record(
-        msg,
-        kind="order_response",
-        detail=f"http={http_status} body={resp_s}",
-        ticker=row.ticker,
-        mode=mode,
-        live=True,
-        ok=ok,
-        http_status=http_status if isinstance(http_status, int) else None,
-    )
-    filled, _src = extract_filled_count_from_submit_info(info, count)
-    if ok and filled and filled > 0:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=int(filled),
-            limit_cents=limit_cents,
-            live=True,
-            dry_run=False,
-            note=msg,
-        )
-    _echo_order(args, f"ORDER STATUS: {msg}")
-    return ok, msg
+    """BUY YES for --count-yes contracts. Dry-run unless --live."""
+    item = prepare_kalshi_buy(args=args, row=row, quote=quote, side="yes")
+    _item, ok, status = run_kalshi_batch(args, [item])[0]
+    return ok, status
 
 
 def buy_no_for_market(
@@ -1379,105 +1407,9 @@ def buy_no_for_market(
     quote: "QuoteSnap | None",
 ) -> tuple[bool, str]:
     """BUY NO. Dry-run unless --live. Prices from NO ask + slippage."""
-    count = effective_count_yes(args)
-    if count <= 0:
-        return False, "ORDER ERROR: --count-yes must be positive"
-    brute = bool(getattr(args, "brute_force", False))
-    if args.live or not brute:
-        try:
-            resolve_auth_settings(args, required=True)
-        except Exception as extra:  # noqa: BLE001
-            return False, f"ORDER ERROR auth: {extra}"
-    ask = quote.no_ask if quote is not None else None
-    slip = int(getattr(args, "slippage_cents", 1) or 0)
-    if brute:
-        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
-    else:
-        if ask is None:
-            return False, f"ORDER BLOCKED {row.ticker}: no NO ask yet"
-        limit_cents = clamp_price_cents(int(ask) + slip)
-    legacy = make_buy_no_limit_payload(
-        ticker=row.ticker,
-        count=count,
-        no_limit_cents=limit_cents,
-        time_in_force=str(getattr(args, "time_in_force", "immediate_or_cancel")),
-    )
-    try:
-        v2 = make_event_order_v2_payload(legacy)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"ORDER ERROR payload: {exc}"
-    mode = "LIVE" if args.live else "DRY-RUN"
-    if brute:
-        summary = with_kalshi(
-            f"{mode} BUY NO {row.ticker} count={count} "
-            f"brute-force limit={fmt_cents(limit_cents)}"
-        )
-    else:
-        summary = with_kalshi(
-            f"{mode} BUY NO {row.ticker} count={count} "
-            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}"
-        )
-    ORDER_LOG.record(
-        summary,
-        kind="order_built",
-        detail=f"payload_v2={json.dumps(v2, sort_keys=True)}",
-        ticker=row.ticker,
-        mode=mode,
-        live=bool(args.live),
-        ok=None if args.live else True,
-    )
-    _echo_order(args, f"ORDER SUBMITTING: {summary}")
-    if not args.live:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=count,
-            limit_cents=limit_cents,
-            live=False,
-            dry_run=True,
-            note=summary,
-            side="no",
-        )
-        status = summary + " (not submitted; memory-log)"
-        _echo_order(args, f"ORDER STATUS: {status}")
-        return True, status
-    try:
-        info = signed_json_request(
-            args,
-            method="POST",
-            path="/trade-api/v2/portfolio/events/orders",
-            body=v2,
-            timeout=float(getattr(args, "order_submit_timeout", 10.0)),
-        )
-    except Exception as exc:  # noqa: BLE001
-        fail = f"ORDER FAIL {row.ticker}: {exc}"
-        ORDER_LOG.record(fail, kind="order_error", detail=str(exc), ticker=row.ticker, mode=mode, live=True, ok=False)
-        _echo_order(args, f"ORDER STATUS: {fail}")
-        return False, fail
-    http_status = info.get("http_status")
-    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
-    fill = _fill_text(info, count)
-    msg = with_kalshi(
-        f"LIVE SENT HTTP={http_status} BUY NO {row.ticker} count={count} "
-        f"limit={fmt_cents(limit_cents)}{fill}"
-        if ok
-        else f"LIVE REJECT BUY NO {row.ticker} http={http_status}{fill}"
-    )
-    ORDER_LOG.record(msg, kind="order_response", ticker=row.ticker, mode=mode, live=True, ok=ok)
-    filled, _src = extract_filled_count_from_submit_info(info, count)
-    if ok and filled and filled > 0:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=int(filled),
-            limit_cents=limit_cents,
-            live=True,
-            dry_run=False,
-            note=msg,
-            side="no",
-        )
-    _echo_order(args, f"ORDER STATUS: {msg}")
-    return ok, msg
+    item = prepare_kalshi_buy(args=args, row=row, quote=quote, side="no")
+    _item, ok, status = run_kalshi_batch(args, [item])[0]
+    return ok, status
 
 
 @dataclass
@@ -3347,6 +3279,7 @@ def confirm_td_draft(state: BrowserState) -> None:
             state.tracker.ensure_quotes(tickers, force=True)
         state.order_busy = True
         try:
+            batch: list[KalshiPending] = []
             for bet in armed:
                 row = next((r for r in state.rows if r.ticker.upper() == bet.market_id.upper()), None)
                 if row is None:
@@ -3355,38 +3288,19 @@ def confirm_td_draft(state: BrowserState) -> None:
                     _note(f"ORDER SKIPPED: {bet.market_id} missing ticker")
                     continue
                 quote = state.tracker.quote(row.ticker)
-                live = bool(getattr(state.args, "live", False))
                 side = str(getattr(bet.side, "value", bet.side) or "yes").lower()
-                ask = quote.yes_ask if quote is not None else None
-                if side == "no":
-                    ask = quote.no_ask if quote is not None else None
-                if ask is None and not live and not brute:
-                    note = with_kalshi(
-                        f"DRY-RUN BUY {side.upper()} {row.ticker} (no ask yet)"
+                batch.append(
+                    prepare_kalshi_buy(
+                        args=state.args, row=row, quote=quote, side=side
                     )
-                    SESSION_BETS.record_buy(
-                        ticker=row.ticker,
-                        title=row.title or row.yes_sub_title or "",
-                        count=_play_quantity(state),
-                        limit_cents=None,
-                        live=False,
-                        dry_run=True,
-                        note=note,
-                        side=side,
-                    )
-                    _note(f"ORDER SUBMITTING: {note}")
-                    _note(f"ORDER STATUS: {note} (not submitted; memory-log)")
-                    submitted.append(row.ticker)
-                    continue
-                if side == "no":
-                    ok, status = buy_no_for_market(args=state.args, row=row, quote=quote)
-                else:
-                    ok, status = buy_yes_for_market(args=state.args, row=row, quote=quote)
-                state.order_echo.append(f"ORDER STATUS: {status}")
+                )
+            for item, ok, status in run_kalshi_batch(
+                state.args, batch, echo=_note
+            ):
                 if ok:
-                    submitted.append(row.ticker)
+                    submitted.append(item.ticker)
                 else:
-                    failed.append(row.ticker)
+                    failed.append(item.ticker)
                     missed.append(short_label(status, 40))
         finally:
             state.order_busy = False
@@ -3400,6 +3314,7 @@ def confirm_td_draft(state: BrowserState) -> None:
         poly = state.polymarket or PolymarketVenue()
         qty = _play_quantity(state)
         live = bool(getattr(state.args, "live", False))
+        poly_jobs = []
         for bet in armed:
             intent = _intent_for(bet)
             if intent is None:
@@ -3412,9 +3327,11 @@ def confirm_td_draft(state: BrowserState) -> None:
                 poly_skipped += 1
                 _note(f"ORDER SKIPPED: {result.note}")
                 continue
-            result = poly.submit(intent, resolved, quantity=qty, live=live)
-            poly_submitted += 1
+            poly_jobs.append(poly.submit(intent, resolved, quantity=qty, live=live))
+        for result in poly_jobs:
             _note(f"ORDER SUBMITTING: {result.note}")
+        for result in poly_jobs:
+            poly_submitted += 1
             _note(f"ORDER STATUS: {result.note}")
     pending_before = state.session.pending_extra_team
     before_n = len(state.session.store.events())
