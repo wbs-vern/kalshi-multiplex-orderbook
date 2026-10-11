@@ -7,7 +7,12 @@ import argparse
 import unittest
 from types import SimpleNamespace
 
-from kalshi_sports_trader import format_game_stats, handle_prompt_line, make_headless_state
+from kalshi_sports_trader import (
+    format_game_stats,
+    handle_prompt_line,
+    make_headless_state,
+    prompt_marker,
+)
 from tests.test_sports_play_protocol import fixture as player_fixture
 
 
@@ -108,14 +113,41 @@ class TestNflPrompt(unittest.TestCase):
     def test_pp_then_player_td_re(self) -> None:
         state = self._state(rows=player_fixture(), game="26SEP17DETBUF")
         opened = handle_prompt_line(state, "pp")
-        self.assertTrue(any("player" in line.lower() for line in opened))
+        self.assertEqual(prompt_marker(state), "pp> ")
+        self.assertTrue(any("pp>" in line for line in opened))
         locked = handle_prompt_line(state, "shakir")
+        self.assertEqual(prompt_marker(state), "pp shakir> ")
         self.assertTrue(any("player" in line.lower() and "td" in line.lower() for line in locked))
         armed = handle_prompt_line(state, "td re")
         blob = "\n".join(armed)
         self.assertIn("KXNFLFIRSTTD-26SEP17DETBUF-BUFKSHAKIR10", blob)
         self.assertIn("KXNFLPASSTDS", blob)
         self.assertEqual(state.session.state().away_score, 0)
+
+    def test_pp_prefix_lists_last_names(self) -> None:
+        g = "26SEP17DETBUF"
+        rows = player_fixture() + [
+            row(
+                f"KXNFLTD-{g}-BUFWA1-1",
+                "Carson Wentz: 1+ touchdowns",
+                series="KXNFLTD",
+                floor=0.5,
+                team="team-buf",
+            ),
+            row(
+                f"KXNFLTD-{g}-BUFWA2-1",
+                "Deshaun Watson: 1+ touchdowns",
+                series="KXNFLTD",
+                floor=0.5,
+                team="team-buf",
+            ),
+        ]
+        state = self._state(rows=rows, game=g)
+        handle_prompt_line(state, "pp")
+        listed = handle_prompt_line(state, "w")
+        blob = "\n".join(listed).lower()
+        self.assertEqual(prompt_marker(state), "pp> ")
+        self.assertTrue("wentz" in blob or "tab:" in blob)
 
     def test_pp_one_liner(self) -> None:
         state = self._state(rows=player_fixture(), game="26SEP17DETBUF")

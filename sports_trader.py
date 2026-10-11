@@ -3207,6 +3207,48 @@ def _team_play_mode(state: BrowserState) -> bool:
     return False
 
 
+def prompt_marker(state: BrowserState) -> str:
+    if bool(getattr(state, "pp_mode", False)):
+        who = str(getattr(state, "committed_player", "") or "").strip().lower()
+        if who:
+            return f"pp {who}> "
+        return "pp> "
+    return "> "
+
+
+def _install_prompt_completer(state: BrowserState) -> None:
+    """Tab completes player last names in pp>, teams otherwise."""
+    try:
+        import readline
+    except ImportError:
+        return
+
+    def complete(text: str, idx: int) -> str | None:
+        needle = str(text or "").lower()
+        if bool(getattr(state, "pp_mode", False)):
+            names = catalog_player_names(state.rows)
+            hits = [n for n in names if n.lower().startswith(needle)]
+        elif state.session is not None:
+            st = state.session.state()
+            hits = [
+                t.lower()
+                for t in (st.away, st.home)
+                if t and t.lower().startswith(needle)
+            ]
+        else:
+            hits = []
+        try:
+            return hits[idx]
+        except IndexError:
+            return None
+
+    readline.set_completer(complete)
+    readline.set_completer_delims(" \t\n")
+    readline.parse_and_bind("tab: complete")
+    readline.parse_and_bind("set completion-ignore-case on")
+    readline.parse_and_bind("set show-all-if-ambiguous on")
+
+
 def _sync_draft_intent(state: BrowserState) -> None:
     """If a TD draft is open, re/ru/pat/d updates legs when those tokens change."""
     if state.session is None or state.draft is None:
@@ -3487,7 +3529,7 @@ def handle_filter_enter(state: BrowserState) -> None:
     if q.pp:
         state.pp_mode = True
         if q.kind is None and not q.name_tokens:
-            state.message = "player (tab completes last names) · then td re / td ru"
+            state.message = "pp>  tab completes last names · then td re / td ru"
             return
     if (
         bool(getattr(state, "pp_mode", False))
@@ -4415,7 +4457,7 @@ NFL prompt  (no market list, no /)
   k fg          Kansas City FG +3 and newly cleared totals
   k td          KC first TD + Q/H overs a +6 clears
   k saf         KC safety +2 and newly cleared totals
-  pp            player props: Tab name, Enter, then td re / td ru
+  pp            drop into pp> ; Tab last names, Enter, then td re / td ru
   pp watson td re
   pat / 2pt     extra point after a sent TD
   qend          end this quarter (Q2 also 1H)
@@ -4935,11 +4977,12 @@ def run_college_prompt(
             f"{format_game_stats(state)}"
         )
         print(f"loaded {saved.get('_name')} · {format_game_stats(state)}")
+    _install_prompt_completer(state)
     try:
         while True:
             print(format_game_stats(state))
             try:
-                line = input(paint(args, "prompt", "> "))
+                line = input(paint(args, "prompt", prompt_marker(state)))
             except EOFError:
                 print()
                 break
