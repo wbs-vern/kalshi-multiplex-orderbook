@@ -176,6 +176,10 @@ def is_nhl_rows(rows: Sequence[Any]) -> bool:
     return any(str(row_series(row)).startswith("KXNHL") for row in rows)
 
 
+def is_nfl_rows(rows: Sequence[Any]) -> bool:
+    return any(str(row_series(row)).startswith("KXNFL") for row in rows)
+
+
 def teams_from_rows(rows: Sequence[Any], game_code: str) -> tuple[str, str]:
     away, home = teams_from_game_code(game_code)
     if away != "AWAY" and home != "HOME":
@@ -391,6 +395,10 @@ def tab_complete_team(text: str, teams: Sequence[str]) -> tuple[str, list[str]]:
 
 def ncaaf_first_td_rows(rows: Sequence[Any]) -> list[Any]:
     return [row for row in rows if row_series(row) == "KXNCAAFFIRSTTDTEAM"]
+
+
+def nfl_first_td_rows(rows: Sequence[Any]) -> list[Any]:
+    return [row for row in rows if row_series(row) == "KXNFLFIRSTTDTEAM"]
 
 
 def ncaaf_dst_td_row(rows: Sequence[Any]) -> Any | None:

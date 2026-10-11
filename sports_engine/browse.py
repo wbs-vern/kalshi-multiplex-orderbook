@@ -11,6 +11,7 @@ from typing import Any, Sequence
 from .catalog import (
     find_player_first_td,
     football_team,
+    is_college_rows,
     is_nhl_rows,
     player_last_names,
     resolve_game_team,
@@ -177,7 +178,7 @@ def arm_ncaaf_td_draft(
         team=team,
         team_key=team.lower(),
         display=team,
-        college=True,
+        college=is_college_rows(rows),
     )
     bits = ["offense"]
     if use_intent == "receiving":

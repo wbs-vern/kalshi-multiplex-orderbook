@@ -12,9 +12,14 @@ from ..catalog import (
     NCAAF_H_TEAM_TOTAL_SERIES,
     NCAAF_H_TOTAL_SERIES,
     NCAAF_Q_TOTAL_SERIES,
+    NFL_H_TEAM_TOTAL_SERIES,
+    NFL_H_TOTAL_SERIES,
+    Q_TOTAL_SERIES,
+    is_college_rows,
     market_id,
     ncaaf_dst_td_row,
     ncaaf_first_td_rows,
+    nfl_first_td_rows,
     overs_cleared_by,
     row_floor,
     resolve_game_team,
@@ -58,8 +63,9 @@ def preview_ncaaf_td(
         )
 
     game_teams = (game_state.away, game_state.home)
+    college = is_college_rows(rows)
     if game_state.game_tds == 0:
-        for row in ncaaf_first_td_rows(rows):
+        for row in (ncaaf_first_td_rows(rows) if college else nfl_first_td_rows(rows)):
             suffix = team_abbrev_from_row(
                 row, game_state.game_code, teams=game_teams
             )
@@ -76,7 +82,7 @@ def preview_ncaaf_td(
 
     pts_q = float(game_state.points_this_quarter)
     after_q = pts_q + 6.0
-    q_series = NCAAF_Q_TOTAL_SERIES.get(int(game_state.quarter))
+    q_series = (NCAAF_Q_TOTAL_SERIES if college else Q_TOTAL_SERIES).get(int(game_state.quarter))
     if q_series:
         for row in overs_cleared_by(
             rows, q_series, before=pts_q, after=after_q, sent=sent_ids
@@ -86,13 +92,13 @@ def preview_ncaaf_td(
     if game_state.quarter <= 2:
         half = 1
         pts_h = float(game_state.away_score + game_state.home_score)
-        h_series = NCAAF_H_TOTAL_SERIES.get(half)
+        h_series = (NCAAF_H_TOTAL_SERIES if college else NFL_H_TOTAL_SERIES).get(half)
         if h_series:
             for row in overs_cleared_by(
                 rows, h_series, before=pts_h, after=pts_h + 6.0, sent=sent_ids
             ):
                 add(row, BetSide.YES, f"YES — 1H over {row_floor_label(row)}")
-        ht_series = NCAAF_H_TEAM_TOTAL_SERIES.get(half)
+        ht_series = (NCAAF_H_TEAM_TOTAL_SERIES if college else NFL_H_TEAM_TOTAL_SERIES).get(half)
         stats = game_state.team_stats(team)
         team_h = float(stats.score) if stats is not None else 0.0
         if ht_series:
@@ -108,7 +114,7 @@ def preview_ncaaf_td(
             ):
                 add(row, BetSide.YES, f"YES — {team} 1H over {row_floor_label(row)}")
 
-    if intent == "receiving":
+    if intent == "receiving" and college:
         rec_now = float(game_state.team_rec_tds.get(team.lower(), 0))
         for row in overs_cleared_by(
             rows,
