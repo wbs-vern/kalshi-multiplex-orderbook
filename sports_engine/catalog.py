@@ -221,6 +221,30 @@ def player_title_name(row: Any) -> str:
     return head
 
 
+# Ja'Marr Chase Jr. / Tee Higgins II — not last names.
+_NAME_SUFFIXES = frozenset({"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"})
+
+
+def _bare_name_token(tok: str) -> str:
+    return str(tok or "").lower().rstrip(".")
+
+
+def _name_tokens_no_suffix(name: str) -> list[str]:
+    return [
+        p
+        for p in str(name or "").split()
+        if _bare_name_token(p) not in _NAME_SUFFIXES
+    ]
+
+
+def player_last_name(name: str) -> str:
+    parts = _name_tokens_no_suffix(name)
+    if parts:
+        return parts[-1]
+    bits = str(name or "").split()
+    return bits[-1] if bits else ""
+
+
 def player_last_names(rows: Sequence[Any]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -231,8 +255,12 @@ def player_last_names(rows: Sequence[Any]) -> list[str]:
         name = player_title_name(row)
         if not name:
             continue
-        last = name.split()[-1]
+        last = player_last_name(name)
+        if not last:
+            continue
         key = last.lower()
+        if _bare_name_token(last) in _NAME_SUFFIXES:
+            continue
         if key not in seen:
             seen.add(key)
             out.append(last)
@@ -287,15 +315,16 @@ def floor_equals(row: Any, expected: float) -> bool:
 
 
 def _name_match(row: Any, name_tokens: Sequence[str]) -> bool:
-    name = player_title_name(row).lower().split()
-    if not name or not name_tokens:
+    name = [p.lower() for p in _name_tokens_no_suffix(player_title_name(row))]
+    queries = [q for q in name_tokens if _bare_name_token(q) not in _NAME_SUFFIXES]
+    if not name or not queries:
         return False
 
     def ok(q: str) -> bool:
         ql = q.lower()
         return any(n == ql or (len(ql) >= 2 and n.startswith(ql)) for n in name)
 
-    return all(ok(q) for q in name_tokens)
+    return all(ok(q) for q in queries)
 
 
 def unique_player_rows(rows: Sequence[Any], name_tokens: Sequence[str]) -> tuple[list[Any], str]:
