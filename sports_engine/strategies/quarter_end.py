@@ -30,8 +30,10 @@ from ..catalog import (
     Q_TOTAL_SERIES,
     is_college_rows,
     market_id,
+    is_period_tie_row,
     poly_slug_team_total_period,
-    poly_spread_sides,
+    poly_title_spread_team,
+    poly_winner_token,
     row_floor,
     row_series,
     team_abbrev_from_row,
@@ -87,23 +89,13 @@ def _settle_period(
         )
 
     if winner_series:
-        has_tie = False
         for row in rows:
             if row_series(row) != winner_series:
                 continue
             mid = market_id(row)
             suffix = mid.rsplit("-", 1)[-1]
-            team = team_abbrev_from_row(row, game_state.game_code)
-            if suffix == "TIE" or (team is None and "TIE" in suffix) or str(team or "").upper() == "TIE":
-                has_tie = True
-                break
-        for row in rows:
-            if row_series(row) != winner_series:
-                continue
-            mid = market_id(row)
-            suffix = mid.rsplit("-", 1)[-1]
-            team = team_abbrev_from_row(row, game_state.game_code)
-            if suffix == "TIE" or (team is None and "TIE" in suffix) or str(team or "").upper() == "TIE":
+            team = poly_winner_token(row) or team_abbrev_from_row(row, game_state.game_code)
+            if is_period_tie_row(row, team) or suffix == "TIE" or (team is None and "TIE" in suffix):
                 add(
                     row,
                     BetSide.YES if winner is None else BetSide.NO,
@@ -112,51 +104,34 @@ def _settle_period(
             elif team == winner:
                 add(row, BetSide.YES, f"YES — {team} wins {label}")
             elif team in {away, home}:
-                if winner is None and not has_tie:
-                    # 2-way moneyline: a tie may void or settle $0.50, not a full NO payout.
-                    continue
                 add(row, BetSide.NO, f"NO — {team} wins {label}")
 
     if spread_series:
-        seen_books: set[tuple[Any, ...]] = set()
+        pts = {away: away_pts, home: home_pts}
         for row in rows:
             if row_series(row) != spread_series:
                 continue
-            floor = row_floor(row)
-            if floor is None:
+            title_team, mag = poly_title_spread_team(row, away, home)
+            if title_team is None or mag is None:
+                floor = row_floor(row)
+                if floor is None:
+                    continue
+                mag = abs(float(floor))
+                title_team = team_abbrev_from_row(row, game_state.game_code)
+            if title_team is None:
                 continue
-            mag = abs(float(floor))
-            long_t, short_t = poly_spread_sides(row)
-            if long_t and short_t:
-                book = (spread_series, mag, long_t, short_t)
-                if book in seen_books:
-                    continue
-                pts = {away: away_pts, home: home_pts}
-                lp, sp = pts.get(long_t), pts.get(short_t)
-                if lp is None or sp is None:
-                    continue
-                seen_books.add(book)
-                # long is +mag; covers if (long - short) + mag > 0.
-                if (lp - sp) + mag > 0:
-                    add(
-                        row,
-                        BetSide.YES,
-                        f"YES — {long_t} {label} +{mag:g}",
-                    )
+            scored = pts.get(title_team)
+            opp = home_pts if title_team == away else away_pts if title_team == home else None
+            if scored is None or opp is None:
+                if winner is not None and title_team == winner and margin > mag:
+                    add(row, BetSide.YES, f"YES — {title_team} {label} by {mag:g}+")
                 else:
-                    add(
-                        row,
-                        BetSide.NO,
-                        f"NO — {short_t} {label} -{mag:g}",
-                    )
+                    add(row, BetSide.NO, f"NO — {title_team} {label} by {mag:g}+")
                 continue
-            team = team_abbrev_from_row(row, game_state.game_code)
-            if team is None:
-                continue
-            if winner is not None and team == winner and margin > mag:
-                add(row, BetSide.YES, f"YES — {team} {label} by {mag}+")
+            if scored - opp > mag:
+                add(row, BetSide.YES, f"YES — {title_team} {label} by {mag:g}+")
             else:
-                add(row, BetSide.NO, f"NO — {team} {label} by {mag}+")
+                add(row, BetSide.NO, f"NO — {title_team} {label} by {mag:g}+")
 
     if total_series:
         for row in rows:

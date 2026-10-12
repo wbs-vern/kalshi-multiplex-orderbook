@@ -114,7 +114,8 @@ FOOTBALL_TYPE_MAP = {
     "football_team_second_half_total": (KIND_TEAM_TOTAL, 2),
     "football_team_full_game_winner": (KIND_GAME_WINNER, None),
     "football_team_full_game_spread": (KIND_GAME_SPREAD, None),
-    "football_team_full_game_total": (KIND_TEAM_TOTAL, None),
+    # slug -total-N is combined points; -tt-TEAM- is team points.
+    "football_team_full_game_total": (KIND_GAME_TOTAL, None),
     "football_team_points_full_game_total": (KIND_TEAM_TOTAL, None),
     "football_game_overtime": (KIND_OVERTIME, None),
 }
@@ -419,12 +420,14 @@ def _apply_poly_overrides(
     if named:
         kind = KIND_TEAM_TOTAL
         period = slug_period
+    elif re.search(r"(?:^|-)total-\d", str(slug or "").lower()) and "-tt-" not in str(slug or "").lower():
+        kind = KIND_GAME_TOTAL
+        period = None
     elif sports_type in _FULL_GAME_SPORTS_TYPES and (
         mapped_period is None or mapped_period == ""
     ):
         period = None
-    if kind in _SPREAD_KINDS and floor is not None:
-        floor = abs(float(floor))
+    # Keep signed Poly spread lines (pos vs neg are different contracts).
     return kind, period, team, floor
 
 
