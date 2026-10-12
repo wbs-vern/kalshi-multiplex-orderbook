@@ -48,6 +48,7 @@ from ..catalog import (
     NFL_H_SPREAD_SERIES,
     NFL_H_TEAM_TOTAL_SERIES,
     NFL_H_TOTAL_SERIES,
+    poly_slug_team_total_period,
     NFL_H_WINNER_SERIES,
     NFL_Q_SPREAD_SERIES,
     NFL_Q_WINNER_SERIES,
@@ -341,10 +342,18 @@ def poly_bet_words(
         if not title:
             title = str(extra.get("question") or "")
     want = str(getattr(intent.side, "value", intent.side) or "yes").upper()
-    words = title.strip() or _strip_side_prefix(intent.label, want) or intent.kind
-    if api_side and api_side != want and outcome:
-        words = f"{words} as {api_side} {outcome}".rstrip()
-    return words
+    api = str(api_side or want).upper()
+    if api == "YES":
+        signed = f"{extra.get('long_team') or ''} {extra.get('long_label') or ''}".strip()
+    else:
+        signed = f"{extra.get('short_team') or ''} {extra.get('short_label') or ''}".strip()
+    title_words = title.strip() or _strip_side_prefix(intent.label, want) or intent.kind
+    if api_side and api_side != want:
+        tag = outcome or signed
+        if tag:
+            return f"{title_words} as {api} {tag}".rstrip()
+        return title_words
+    return signed or title_words
 
 
 def poly_api_side(
@@ -374,15 +383,7 @@ def _team_from_text(text: str, aliases: dict[str, tuple[str, ...]]) -> str | Non
 
 
 def _slug_team_total_period(slug: str) -> tuple[bool, int | None]:
-    """True if slug names a team-total book. tt1h/tt2h vs full-game tt."""
-    text = str(slug or "").lower()
-    if "-tt1h-" in text:
-        return True, 1
-    if "-tt2h-" in text:
-        return True, 2
-    if re.search(r"(?:^|-)tt-[a-z0-9]", text) and "-tt1h-" not in text and "-tt2h-" not in text:
-        return True, None
-    return False, None
+    return poly_slug_team_total_period(slug)
 
 
 _SPREAD_KINDS = {
@@ -422,11 +423,8 @@ def _apply_poly_overrides(
         mapped_period is None or mapped_period == ""
     ):
         period = None
-    if kind in _SPREAD_KINDS:
-        if floor is not None:
-            floor = abs(float(floor))
-        if short_team:
-            team = short_team
+    if kind in _SPREAD_KINDS and floor is not None:
+        floor = abs(float(floor))
     return kind, period, team, floor
 
 
@@ -717,15 +715,33 @@ class PolymarketVenue:
 
     def resolve(self, intent: BetIntent) -> ResolvedMarket | None:
         sport = intent.sport or self.sport
+        src = str(intent.source_id or "").strip().lower()
+        if src:
+            for market in self.markets:
+                slug = str(market.slug or "").strip().lower()
+                if slug and slug == src:
+                    return ResolvedMarket(
+                        venue=self.name,
+                        market_id=market.slug or market.question,
+                        title=market.title or market.question,
+                        extra={
+                            "question": market.question,
+                            "line": market.floor,
+                            "long_team": market.long_team,
+                            "short_team": market.short_team,
+                            "long_label": market.long_label,
+                            "short_label": market.short_label,
+                        },
+                    )
         for market in self.markets:
             if sport and market.sport and market.sport != sport:
                 continue
             if not market.kind or market.kind != intent.kind:
                 continue
-            if intent.period is not None and market.period not in {intent.period, None}:
-                if market.period != intent.period:
+            if intent.kind == KIND_TEAM_TOTAL:
+                if (intent.period or None) != (market.period or None):
                     continue
-            if intent.period is not None and market.period is not None and market.period != intent.period:
+            elif intent.period is not None and market.period is not None and market.period != intent.period:
                 continue
             if intent.kind in _TEAM_SIDE_KINDS:
                 if intent.team:

@@ -30,6 +30,8 @@ from ..catalog import (
     Q_TOTAL_SERIES,
     is_college_rows,
     market_id,
+    poly_slug_team_total_period,
+    poly_spread_sides,
     row_floor,
     row_series,
     team_abbrev_from_row,
@@ -116,18 +118,45 @@ def _settle_period(
                 add(row, BetSide.NO, f"NO — {team} wins {label}")
 
     if spread_series:
+        seen_books: set[tuple[Any, ...]] = set()
         for row in rows:
             if row_series(row) != spread_series:
                 continue
-            team = team_abbrev_from_row(row, game_state.game_code)
             floor = row_floor(row)
-            if team is None or floor is None:
+            if floor is None:
                 continue
-            floor = abs(float(floor))
-            if winner is not None and team == winner and margin > floor:
-                add(row, BetSide.YES, f"YES — {team} {label} by {floor}+")
+            mag = abs(float(floor))
+            long_t, short_t = poly_spread_sides(row)
+            if long_t and short_t:
+                book = (spread_series, mag, long_t, short_t)
+                if book in seen_books:
+                    continue
+                pts = {away: away_pts, home: home_pts}
+                lp, sp = pts.get(long_t), pts.get(short_t)
+                if lp is None or sp is None:
+                    continue
+                seen_books.add(book)
+                # long is +mag; covers if (long - short) + mag > 0.
+                if (lp - sp) + mag > 0:
+                    add(
+                        row,
+                        BetSide.YES,
+                        f"YES — {long_t} {label} +{mag:g}",
+                    )
+                else:
+                    add(
+                        row,
+                        BetSide.NO,
+                        f"NO — {short_t} {label} -{mag:g}",
+                    )
+                continue
+            team = team_abbrev_from_row(row, game_state.game_code)
+            if team is None:
+                continue
+            if winner is not None and team == winner and margin > mag:
+                add(row, BetSide.YES, f"YES — {team} {label} by {mag}+")
             else:
-                add(row, BetSide.NO, f"NO — {team} {label} by {floor}+")
+                add(row, BetSide.NO, f"NO — {team} {label} by {mag}+")
 
     if total_series:
         for row in rows:
@@ -142,8 +171,17 @@ def _settle_period(
                 add(row, BetSide.NO, f"NO — {label} over {floor}")
 
     if team_total_series:
+        half_series = set(NFL_H_TEAM_TOTAL_SERIES.values()) | set(
+            NCAAF_H_TEAM_TOTAL_SERIES.values()
+        )
+        game_series = {NFL_TEAM_TOTAL_SERIES, NCAAF_TEAM_TOTAL_SERIES}
         for row in rows:
             if row_series(row) != team_total_series:
+                continue
+            named, slug_period = poly_slug_team_total_period(market_id(row))
+            if named and team_total_series in half_series and slug_period is None:
+                continue
+            if named and team_total_series in game_series and slug_period is not None:
                 continue
             team = team_abbrev_from_row(row, game_state.game_code)
             floor = row_floor(row)

@@ -3462,6 +3462,7 @@ def confirm_td_draft(state: BrowserState) -> None:
         qty = _play_quantity(state)
         live = bool(getattr(state.args, "live", False))
         poly_jobs = []
+        poly_seen: set[tuple[str, str]] = set()
         for bet in armed:
             intent = _intent_for(bet)
             if intent is None:
@@ -3474,6 +3475,20 @@ def confirm_td_draft(state: BrowserState) -> None:
                 poly_skipped += 1
                 _note(f"ORDER SKIPPED: {result.note}")
                 continue
+            extra = resolved.extra if isinstance(getattr(resolved, "extra", None), dict) else {}
+            api_side = poly_api_side(
+                intent,
+                long_team=extra.get("long_team"),
+                short_team=extra.get("short_team"),
+                aliases=getattr(poly, "team_aliases", None),
+            )
+            key = (str(resolved.market_id or "").lower(), api_side)
+            if key in poly_seen:
+                _note(
+                    f"ORDER SKIPPED: duplicate {resolved.market_id} {api_side}"
+                )
+                continue
+            poly_seen.add(key)
             result = poly.submit(
                 intent, resolved, quantity=qty, live=live, context=state.args
             )

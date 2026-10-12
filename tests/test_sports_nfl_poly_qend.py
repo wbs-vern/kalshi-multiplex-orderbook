@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import unittest
+from dataclasses import replace
 
 from kalshi_sports_trader import (
     handle_prompt_line,
@@ -164,10 +165,11 @@ class TestNflPolyQend(unittest.TestCase):
         self.assertEqual(half.period, 1)
         self.assertEqual(series_for_market(half), "KXNFL1HTEAMTOTAL")
 
-    def test_spread_team_is_short_favorite(self) -> None:
+    def test_spread_team_is_long_api_yes(self) -> None:
         raw = _spread("2q", 2.5, "football_team_second_quarter_spread", "LAR")
         market = classify_polymarket_market(raw, sport="nfl")
-        self.assertEqual(market.team, "LAR")
+        self.assertEqual(market.long_team, "BUF")
+        self.assertEqual(market.short_team, "LAR")
         self.assertEqual(market.floor, 2.5)
         row = rows_from_polymarket_event(
             {"slug": "nfl-buf-lar-2026-10-12", "markets": [raw]},
@@ -175,10 +177,10 @@ class TestNflPolyQend(unittest.TestCase):
         )[0]
         self.assertEqual(
             team_abbrev_from_row(row, "nfl-buf-lar-2026-10-12"),
-            "LAR",
+            "BUF",
         )
 
-    def test_q2_lar_td_yes_on_labeled_spreads(self) -> None:
+    def test_q2_lar_cover_is_buy_short(self) -> None:
         rows = _rows()
         gs = _state_q2_half()
         cands = preview_qend(
@@ -194,14 +196,16 @@ class TestNflPolyQend(unittest.TestCase):
         for line in (0.5, 1.5, 2.5):
             slug = f"TSC-NFL-BUF-LAR-2026-10-12-2Q-POS-{_pt(line).upper()}"
             self.assertIn(slug, by_id, slug)
-            self.assertEqual(by_id[slug].side, BetSide.YES, slug)
+            self.assertEqual(by_id[slug].side, BetSide.NO, slug)
             self.assertIn("LAR", by_id[slug].reason)
         for line in (1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
             slug = f"TSC-NFL-BUF-LAR-2026-10-12-1H-POS-{_pt(line).upper()}"
             self.assertIn(slug, by_id, slug)
-            self.assertEqual(by_id[slug].side, BetSide.YES, slug)
-        miss = f"TSC-NFL-BUF-LAR-2026-10-12-1H-POS-{_pt(7.5).upper()}"
-        self.assertEqual(by_id[miss].side, BetSide.NO)
+            self.assertEqual(by_id[slug].side, BetSide.NO, slug)
+            self.assertIn("LAR", by_id[slug].reason)
+        plus = f"TSC-NFL-BUF-LAR-2026-10-12-1H-POS-{_pt(7.5).upper()}"
+        self.assertEqual(by_id[plus].side, BetSide.YES)
+        self.assertIn("BUF", by_id[plus].reason)
 
     def test_full_game_tt_unresolved_at_half(self) -> None:
         rows = _rows()
@@ -219,6 +223,48 @@ class TestNflPolyQend(unittest.TestCase):
         self.assertFalse(any("-TT-BUF-" in i and "TT1H" not in i for i in ids))
         self.assertFalse(any("-TT-LAR-" in i and "TT1H" not in i for i in ids))
         self.assertTrue(any("TT1H-LAR" in i for i in ids))
+
+    def test_tt_stamped_as_1h_still_skipped_at_half(self) -> None:
+        raw = _tt("tt", "BUF", 13.5, "football_team_first_half_total")
+        row = rows_from_polymarket_event(
+            {"slug": "nfl-buf-lar-2026-10-12", "markets": [raw]},
+            sport="nfl",
+        )[0]
+        row = replace(row, series_ticker="KXNFL1HTEAMTOTAL")
+        gs = _state_q2_half()
+        cands = preview_qend(
+            [row],
+            gs,
+            ended_quarter=2,
+            away_this_q=0,
+            home_this_q=7,
+            away_this_h=3,
+            home_this_h=10,
+        )
+        self.assertFalse(
+            any("-TT-BUF-" in c.market_id.upper() for c in cands)
+        )
+
+    def test_duplicate_spread_slugs_collapse_to_one_book(self) -> None:
+        a = _spread("2q", 1.5, "football_team_second_quarter_spread", "LAR")
+        b = dict(a)
+        b["slug"] = "tsc-nfl-buf-lar-2026-10-12-2q-pos-lar-1pt5"
+        b["title"] = "Buffalo Bills wins by over 1.5 points"
+        rows = rows_from_polymarket_event(
+            {"slug": "nfl-buf-lar-2026-10-12", "markets": [a, b]},
+            sport="nfl",
+        )
+        gs = _state_q2_half()
+        cands = preview_qend(
+            rows,
+            gs,
+            ended_quarter=2,
+            away_this_q=0,
+            home_this_q=7,
+        )
+        spreads = [c for c in cands if "POS-1PT5" in c.market_id.upper() or "POS-LAR-1PT5" in c.market_id.upper()]
+        self.assertEqual(len(spreads), 1)
+        self.assertEqual(spreads[0].side, BetSide.NO)
 
     def test_tied_quarter_skips_two_way_winner_no(self) -> None:
         rows = rows_from_polymarket_event(
@@ -288,7 +334,7 @@ class TestNflPolyQend(unittest.TestCase):
             rows, gs, ended_quarter=2, away_this_q=7, home_this_q=0
         )
         self.assertEqual(len(cands), 1)
-        self.assertEqual(cands[0].side, BetSide.YES)
+        self.assertEqual(cands[0].side, BetSide.NO)
         self.assertIn("BUF", cands[0].reason)
 
     def test_confirm_counts_poly_dry_run_as_sent(self) -> None:

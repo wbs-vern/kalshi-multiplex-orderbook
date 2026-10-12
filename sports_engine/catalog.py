@@ -636,6 +636,39 @@ def market_id(row: Any) -> str:
     return str(getattr(row, "ticker", "") or "").upper()
 
 
+def poly_slug_team_total_period(ticker: str) -> tuple[bool, int | None]:
+    """True if slug names a team-total book. tt1h/tt2h vs full-game tt."""
+    text = str(ticker or "").lower()
+    if "-tt1h-" in text:
+        return True, 1
+    if "-tt2h-" in text:
+        return True, 2
+    if re.search(r"(?:^|-)tt-[a-z0-9]", text) and "-tt1h-" not in text and "-tt2h-" not in text:
+        return True, None
+    return False, None
+
+
+def poly_spread_sides(row: Any) -> tuple[str | None, str | None]:
+    """(long_team, short_team) from marketSides; empty if not a two-sided Poly book."""
+    raw = getattr(row, "raw", None)
+    if not isinstance(raw, dict):
+        return None, None
+    long_abbr = short_abbr = None
+    for side in raw.get("marketSides") or []:
+        if not isinstance(side, dict):
+            continue
+        team = side.get("team") if isinstance(side.get("team"), dict) else {}
+        abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
+        if not abbr:
+            continue
+        canon = _canon_poly_team(abbr)
+        if side.get("long") is True:
+            long_abbr = canon
+        elif side.get("long") is False:
+            short_abbr = canon
+    return long_abbr, short_abbr
+
+
 def team_abbrev_from_row(
     row: Any,
     game_code: str,
@@ -669,11 +702,12 @@ def team_abbrev_from_row(
                 short_abbr = abbr
     series = str(getattr(row, "series_ticker", "") or "").upper()
     spreadish = "SPREAD" in series or "-pos-" in slug or "-neg-" in slug
-    if spreadish and short_abbr:
-        return _canon_poly_team(short_abbr)
+    if spreadish and long_abbr and short_abbr:
+        # YES = BUY_LONG. Signed eval uses API sides, not the favorite's name.
+        return _canon_poly_team(long_abbr)
     if first_abbr and not spreadish:
         return _canon_poly_team(first_abbr)
-    if spreadish and short_abbr is None and first_abbr:
+    if spreadish and first_abbr:
         return _canon_poly_team(first_abbr)
     suffix = ticker_parts(ticker)[2]
     codes = game_team_codes(game_code, teams)
