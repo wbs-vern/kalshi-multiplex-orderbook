@@ -30,7 +30,15 @@ def _http_get_json(url: str, *, timeout_s: float = 20.0) -> Any:
 
 def _px(value: Any) -> float | None:
     if isinstance(value, dict):
-        value = value.get("price") or value.get("px") or value.get("value")
+        inner = value.get("px")
+        if isinstance(inner, dict):
+            value = inner
+        elif inner is not None:
+            value = inner
+        if isinstance(value, dict):
+            value = value.get("price") or value.get("value") or value.get("px")
+            if isinstance(value, dict):
+                value = value.get("value")
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -42,14 +50,24 @@ def _px(value: Any) -> float | None:
     return None
 
 
+def _first(seq: Any) -> Any:
+    if isinstance(seq, (list, tuple)) and seq:
+        return seq[0]
+    return None
+
+
 def best_contract_ask(slug: str, side: str, *, host: str = POLYMARKET_HOST) -> float | None:
-    """Public BBO. YES uses best ask; NO uses 1 - best YES bid when no NO book."""
+    """Public BBO. YES uses bestAsk/offers; NO uses shortQuote or 1 - best bid."""
     slug = str(slug or "").strip().strip("/")
     if not slug:
         return None
     quoted = urllib.parse.quote(slug, safe="")
     payload = None
-    for path in (f"/v1/markets/{quoted}/book", f"/v1/markets/slug/{quoted}/book"):
+    for path in (
+        f"/v1/markets/{quoted}/bbo",
+        f"/v1/markets/{quoted}/book",
+        f"/v1/markets/slug/{quoted}/book",
+    ):
         try:
             payload = _http_get_json(f"{host.rstrip('/')}{path}", timeout_s=8.0)
             break
@@ -57,21 +75,27 @@ def best_contract_ask(slug: str, side: str, *, host: str = POLYMARKET_HOST) -> f
             continue
     if not isinstance(payload, dict):
         return None
-    book = payload.get("book") if isinstance(payload.get("book"), dict) else payload
-    yes = book.get("yes") if isinstance(book.get("yes"), dict) else book
-    asks = yes.get("asks") or book.get("asks") or []
-    bids = yes.get("bids") or book.get("bids") or []
+    data = payload.get("marketData") if isinstance(payload.get("marketData"), dict) else payload
+    if not isinstance(data, dict):
+        data = payload
+    book = data.get("book") if isinstance(data.get("book"), dict) else data
     side_u = str(side or "yes").upper()
     if side_u == "NO":
+        short = _px(book.get("shortQuote"))
+        if short is not None:
+            return short
         no_book = book.get("no") if isinstance(book.get("no"), dict) else {}
         no_asks = no_book.get("asks") if isinstance(no_book, dict) else None
         if no_asks:
-            return _px(no_asks[0])
-        bid = _px(bids[0]) if bids else None
+            return _px(_first(no_asks))
+        bid = _px(book.get("bestBid")) or _px(_first(book.get("bids")))
         return round(1.0 - bid, 2) if bid is not None else None
-    if asks:
-        return _px(asks[0])
-    return None
+    return (
+        _px(book.get("bestAsk"))
+        or _px(book.get("longQuote"))
+        or _px(_first(book.get("offers")))
+        or _px(_first(book.get("asks")))
+    )
 
 
 def retrieve_event_by_slug(slug: str, *, host: str = POLYMARKET_HOST) -> dict[str, Any] | None:

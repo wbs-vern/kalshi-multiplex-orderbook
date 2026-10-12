@@ -7,9 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from sports_engine.venues.polymarket_auth import (
     auth_headers,
+    format_poly_fill,
     order_payload,
     resolve_polymarket_auth,
 )
+from sports_engine.venues.polymarket_client import best_contract_ask
 from check_api_keys import format_kalshi_balance, format_polymarket_balance
 
 
@@ -105,6 +107,47 @@ class TestPolymarketAuth(unittest.TestCase):
         )
         self.assertEqual(no["intent"], "ORDER_INTENT_BUY_SHORT")
         self.assertEqual(no["price"]["value"], "0.03")
+
+    def test_book_uses_offers_and_bbo(self) -> None:
+        from unittest.mock import patch
+
+        bbo = {"marketData": {"bestAsk": {"value": "0.42", "currency": "USD"}}}
+        with patch(
+            "sports_engine.venues.polymarket_client._http_get_json", return_value=bbo
+        ):
+            self.assertEqual(best_contract_ask("tsc-nfl-buf-lar-1q", "YES"), 0.42)
+        book = {
+            "marketData": {
+                "offers": [{"px": {"value": "0.55", "currency": "USD"}, "qty": "3"}],
+                "bids": [{"px": {"value": "0.54", "currency": "USD"}, "qty": "2"}],
+            }
+        }
+        with patch(
+            "sports_engine.venues.polymarket_client._http_get_json", return_value=book
+        ):
+            self.assertEqual(best_contract_ask("tsc-nfl-buf-lar-1q", "YES"), 0.55)
+            self.assertEqual(best_contract_ask("tsc-nfl-buf-lar-1q", "NO"), 0.46)
+
+    def test_fill_line(self) -> None:
+        self.assertIn(
+            "filled=0/1",
+            format_poly_fill(
+                {
+                    "order": {
+                        "cumQuantity": 0,
+                        "quantity": 1,
+                        "state": "ORDER_STATE_CANCELED",
+                    }
+                },
+                1,
+            ),
+        )
+        self.assertIn(
+            "filled=1/1",
+            format_poly_fill(
+                {"cumQuantity": 1, "quantity": 1, "state": "ORDER_STATE_FILLED"}, 1
+            ),
+        )
 
     def test_parse_brute_price(self) -> None:
         from sports_trader import brute_limit_cents, parse_brute_price

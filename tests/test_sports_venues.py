@@ -383,6 +383,9 @@ class TestPolymarketVenue(unittest.TestCase):
         ctx = SimpleNamespace(_polymarket_auth=fake, brute_force=True, brute_price=97)
         with patch(
             "sports_engine.venues.polymarket_auth.create_order", side_effect=_capture
+        ), patch(
+            "sports_engine.venues.polymarket_auth.get_order",
+            return_value={"order": {"id": "ord-short", "cumQuantity": 0, "quantity": 1, "state": "ORDER_STATE_CANCELED"}},
         ):
             live = venue.submit(mizz_yes, resolved, quantity=1, live=True, context=ctx)
         self.assertEqual(posted.get("side"), "NO")
@@ -450,6 +453,16 @@ class TestPolymarketVenue(unittest.TestCase):
         ), patch(
             "sports_engine.venues.polymarket_client.best_contract_ask",
             return_value=None,
+        ), patch(
+            "sports_engine.venues.polymarket_auth.get_order",
+            return_value={
+                "order": {
+                    "id": "ord-1",
+                    "cumQuantity": 1,
+                    "quantity": 1,
+                    "state": "ORDER_STATE_FILLED",
+                }
+            },
         ):
             live = venue.submit(
                 hit_intent, resolved, quantity=1, live=True, context=ctx
@@ -458,6 +471,7 @@ class TestPolymarketVenue(unittest.TestCase):
         self.assertIn("POLYMARKET LIVE", live.note)
         self.assertIn("brute-force limit=0.95", live.note)
         self.assertIn("ord-1", live.note)
+        self.assertIn("filled=1/1", live.note)
         miss = infer_intent(
             _row("KXNHLOT-26OCT01FLASJ-1", "KXNHLOT", "overtime", 0.5),
             BetSide.YES,
@@ -466,6 +480,88 @@ class TestPolymarketVenue(unittest.TestCase):
         skipped = venue.skip_missing(miss)
         self.assertEqual(skipped.status, "skipped")
         self.assertIn("no market", skipped.note)
+
+    def test_live_uses_book_ask_not_silent_brute(self) -> None:
+        venue = PolymarketVenue(
+            [
+                classify_polymarket_market(
+                    {
+                        "slug": "fla-sj-p1-over-05",
+                        "question": "1st period over 0.5 goals?",
+                        "sportsMarketType": "TOTAL",
+                        "line": 0.5,
+                    },
+                    sport="nhl",
+                )
+            ],
+            sport="nhl",
+        )
+        hit_intent = infer_intent(
+            _row("KXNHL1PTOTAL-26OCT01FLASJ-1", "KXNHL1PTOTAL", "Over 0.5", 0.5),
+            BetSide.YES,
+            game_code="26OCT01FLASJ",
+        )
+        resolved = venue.resolve(hit_intent)
+        assert resolved is not None
+        from unittest.mock import patch
+        from sports_engine.venues.polymarket_auth import resolve_polymarket_auth
+
+        fake = resolve_polymarket_auth(
+            key_id="abc",
+            secret_key=base64.b64encode(os.urandom(32)).decode(),
+            environ={},
+            config_dir=Path("/tmp"),
+        )
+        posted: dict[str, float] = {}
+
+        def _capture(*_args, **kwargs):
+            posted["price"] = float(kwargs.get("contract_price") or 0)
+            return {"id": "ord-ask"}
+
+        ctx = SimpleNamespace(
+            _polymarket_auth=fake, brute_force=False, slippage_cents=1
+        )
+        with patch(
+            "sports_engine.venues.polymarket_auth.create_order", side_effect=_capture
+        ), patch(
+            "sports_engine.venues.polymarket_client.best_contract_ask",
+            return_value=0.40,
+        ), patch(
+            "sports_engine.venues.polymarket_auth.get_order",
+            return_value={
+                "order": {
+                    "id": "ord-ask",
+                    "cumQuantity": 0,
+                    "quantity": 1,
+                    "state": "ORDER_STATE_CANCELED",
+                }
+            },
+        ):
+            live = venue.submit(
+                hit_intent, resolved, quantity=1, live=True, context=ctx
+            )
+        self.assertEqual(posted.get("price"), 0.41)
+        self.assertIn("ask=0.40", live.note)
+        self.assertIn("limit=0.41", live.note)
+        self.assertNotIn("brute-force", live.note)
+        self.assertIn("filled=0/1", live.note)
+        self.assertIn("canceled", live.note)
+
+        def _no_post(*_args, **kwargs):
+            raise AssertionError("create_order should not run without an ask")
+
+        with patch(
+            "sports_engine.venues.polymarket_auth.create_order", side_effect=_no_post
+        ), patch(
+            "sports_engine.venues.polymarket_client.best_contract_ask",
+            return_value=None,
+        ):
+            blocked = venue.submit(
+                hit_intent, resolved, quantity=1, live=True, context=ctx
+            )
+        self.assertEqual(blocked.status, "failed")
+        self.assertIn("no YES ask", blocked.note)
+        self.assertIn("brute-force", blocked.note)
 
     def test_all_backend_fans_out_without_failing(self) -> None:
         self.assertEqual(parse_backend_names("all"), ("kalshi", "polymarket"))

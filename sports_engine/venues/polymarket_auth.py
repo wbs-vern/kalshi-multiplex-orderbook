@@ -18,6 +18,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -270,6 +271,68 @@ def create_order(
     return signed_json_request(
         auth, method="POST", path=ORDERS_PATH, host=host, body=body
     )
+
+
+def _order_blob(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict) and isinstance(raw.get("order"), dict):
+        return raw["order"]
+    return raw if isinstance(raw, dict) else {}
+
+
+def format_poly_fill(raw: Any, want_qty: int) -> str:
+    order = _order_blob(raw)
+    if not order:
+        return " filled=?"
+    state = str(order.get("state") or "").replace("ORDER_STATE_", "").lower()
+    try:
+        filled = float(order.get("cumQuantity"))
+    except (TypeError, ValueError):
+        filled = None
+    try:
+        qty = float(order.get("quantity"))
+    except (TypeError, ValueError):
+        qty = float(want_qty)
+
+    def fmt(n: float) -> str:
+        return str(int(n)) if n == int(n) else str(n)
+
+    if filled is None:
+        return f" {state}".rstrip() if state else " filled=?"
+    bit = f" filled={fmt(filled)}/{fmt(qty)}"
+    if state:
+        bit += f" {state}"
+    return bit
+
+
+def get_order(
+    auth: ResolvedPolymarketAuth,
+    order_id: str,
+    *,
+    host: str = POLYMARKET_API_HOST,
+    retries: int = 1,
+) -> Any:
+    """GET /v1/order/{id}. One short retry if the match is still pending."""
+    oid = str(order_id or "").strip()
+    if not oid:
+        return {}
+    path = f"/v1/order/{urllib.parse.quote(oid, safe='')}"
+    last: Any = {}
+    pending = {"", "ORDER_STATE_PENDING_NEW", "ORDER_STATE_PENDING_RISK"}
+    for i in range(max(0, int(retries)) + 1):
+        last = signed_json_request(auth, method="GET", path=path, host=host)
+        order = _order_blob(last)
+        state = str(order.get("state") or "")
+        cum = order.get("cumQuantity")
+        filled = False
+        try:
+            filled = float(cum) > 0
+        except (TypeError, ValueError):
+            pass
+        if state not in pending or filled:
+            return last
+        if i < retries:
+            time.sleep(0.35)
+    return last
 
 
 def get_account_balances(
