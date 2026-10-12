@@ -74,9 +74,12 @@ from sports_engine.venues.polymarket import (
     classify_polymarket_market,
     looks_polymarket_game,
     parse_polymarket_game,
+    poly_api_side,
+    poly_bet_words,
     series_for_market,
 )
 from sports_engine.venues.polymarket_client import retrieve_event_by_slug
+from sports_engine.weblinks import market_weblink
 from sports_engine.venues.router import pair_venue_slugs, parse_backend_names, split_csv
 from sports_engine.game_save import (
     export_session,
@@ -115,6 +118,8 @@ from sports_engine.browse import (
 )
 from sports_engine.catalog import (
     is_college_rows,
+    nhl_from_seed,
+    sport_from_seed,
     is_nfl_rows,
     is_nhl_rows,
     player_sort_name,
@@ -130,7 +135,15 @@ from sports_engine.market_cache import (
     load_market_cache,
     save_market_cache,
 )
-from sports_engine.play_protocol import parse_play_query, tab_complete_player
+from sports_engine.play_protocol import (
+    KIND_FG,
+    KIND_SAF,
+    KIND_TD,
+    PlayQuery,
+    RESERVED,
+    parse_play_query,
+    tab_complete_player,
+)
 
 PROD_REST_HOST = "https://api.elections.kalshi.com/trade-api/v2"
 PROD_WS_URL = "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
@@ -925,12 +938,53 @@ def clamp_price_cents(cents: int) -> int:
     return max(1, min(99, int(cents)))
 
 
+def parse_brute_price(value: str) -> int:
+    """Cents 1..99. `97` and `0.97` are the same."""
+    text = str(value or "").strip().lower().replace("¢", "").replace("$", "")
+    if text.endswith("c"):
+        text = text[:-1].strip()
+    try:
+        number = float(text)
+    except ValueError as extra:
+        raise argparse.ArgumentTypeError(
+            f"--brute-price {value!r} is not a price (97 or 0.97)"
+        ) from extra
+    if number <= 0:
+        raise argparse.ArgumentTypeError("--brute-price must be positive")
+    cents = int(round(number * 100)) if number <= 1 else int(round(number))
+    if not 1 <= cents <= 99:
+        raise argparse.ArgumentTypeError("--brute-price must be 1..99c (or 0.01..0.99)")
+    return cents
+
+
+def brute_limit_cents(args: argparse.Namespace | None = None) -> int:
+    raw = getattr(args, "brute_price", None) if args is not None else None
+    if raw is None:
+        return BRUTE_FORCE_CENTS
+    return clamp_price_cents(int(raw))
+
+
+def limit_ceiling_cents(args: argparse.Namespace | None = None) -> int:
+    raw = getattr(args, "limit_ceiling", None) if args is not None else None
+    if raw is None:
+        return BRUTE_FORCE_CENTS
+    return clamp_price_cents(int(raw))
+
+
 def with_kalshi(msg: str) -> str:
     text = str(msg or "")
     head = text.split(" ", 1)[0].upper()
     if head in {"KALSHI", "POLYMARKET"}:
         return text
     return f"KALSHI {text}"
+
+
+def kalshi_bet_words(row: Any, side: str = "yes") -> str:
+    label = infer_intent(row, side).label
+    prefix = f"{str(side or 'yes').upper()} — "
+    if label.startswith(prefix):
+        return label[len(prefix):]
+    return label
 
 
 def _echo_order(args: argparse.Namespace, line: str) -> None:
@@ -1251,16 +1305,19 @@ def prepare_kalshi_buy(
             count=count, limit_cents=None, v2=None, live=False,
             error="ORDER ERROR: --count-yes must be positive",
         )
-    brute = bool(getattr(args, "brute_force", False))
+    brute = bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None
     live = bool(getattr(args, "live", False))
     ask = quote.yes_ask if quote is not None else None
     if side_u == "no":
         ask = quote.no_ask if quote is not None else None
     slip = int(getattr(args, "slippage_cents", 1) or 0)
+    words = kalshi_bet_words(row, side_u)
     if brute:
-        limit_cents = clamp_price_cents(BRUTE_FORCE_CENTS)
+        limit_cents = brute_limit_cents(args)
     elif ask is None and not live:
-        summary = with_kalshi(f"DRY-RUN BUY {side_u.upper()} {row.ticker} (no ask yet)")
+        summary = with_kalshi(
+            f"DRY-RUN BUY {side_u.upper()} {words} ({row.ticker}) (no ask yet)"
+        )
         return KalshiPending(
             ticker=row.ticker, side=side_u, summary=summary, title=title,
             count=count, limit_cents=None, v2=None, live=False,
@@ -1271,7 +1328,7 @@ def prepare_kalshi_buy(
         return KalshiPending(
             ticker=row.ticker, side=side_u, summary="", title=title,
             count=count, limit_cents=None, v2=None, live=False,
-            error=f"ORDER BLOCKED {row.ticker}: no {bit} ask yet{extra}",
+            error=f"ORDER BLOCKED {words} ({row.ticker}): no {bit} ask yet{extra}",
         )
     else:
         limit_cents = clamp_price_cents(int(ask) + slip)
@@ -1304,14 +1361,14 @@ def prepare_kalshi_buy(
     mode = "LIVE" if live else "DRY-RUN"
     if brute:
         summary = with_kalshi(
-            f"{mode} BUY {side_u.upper()} {row.ticker} count={count} "
+            f"{mode} BUY {side_u.upper()} {words} ({row.ticker}) count={count} "
             f"brute-force limit={fmt_cents(limit_cents)}"
             + (f" tif={tif}" if side_u == "yes" else "")
         )
     else:
         extra = f" slip=+{slip}c tif={tif}" if side_u == "yes" else ""
         summary = with_kalshi(
-            f"{mode} BUY {side_u.upper()} {row.ticker} count={count} "
+            f"{mode} BUY {side_u.upper()} {words} ({row.ticker}) count={count} "
             f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}{extra}"
         )
     ORDER_LOG.record(
@@ -1593,6 +1650,8 @@ def format_position_money(
     bid = None
     if quote is not None:
         bid = quote.yes_bid if side == "YES" else quote.no_bid
+    if bid is None:
+        bid = item.get("now_cents")
     now_dollars = None
     if bid is not None and qty > 0:
         now_dollars = qty * int(bid) / 100.0
@@ -1626,6 +1685,8 @@ def format_position_money_colored(
     bid = None
     if quote is not None:
         bid = quote.yes_bid if side == "YES" else quote.no_bid
+    if bid is None:
+        bid = item.get("now_cents")
     now_dollars = None
     if bid is not None and qty > 0:
         now_dollars = qty * int(bid) / 100.0
@@ -1769,6 +1830,9 @@ def fetch_resting_orders(
 
 def refresh_live_portfolio(state: "BrowserState") -> str:
     pos_msg = refresh_exchange_positions(state)
+    backends = parse_backend_names(getattr(state.args, "backend", "kalshi"))
+    if "kalshi" not in backends:
+        return f"{pos_msg} · resting 0"
     try:
         orders = fetch_resting_orders(state.args, game_code=state.game_code)
         SESSION_BETS.set_exchange_orders(orders)
@@ -1778,31 +1842,80 @@ def refresh_live_portfolio(state: "BrowserState") -> str:
         return f"{pos_msg} · orders refresh failed: {exc}"
 
 
-def refresh_exchange_positions(state: "BrowserState") -> str:
-    """Pull exchange positions for known game tickers (+ session bets)."""
-    try:
-        resolve_auth_settings(state.args, required=True)
-    except Exception as exc:  # noqa: BLE001
-        SESSION_BETS.positions_error = str(exc)
-        return f"positions auth error: {exc}"
+def _refresh_poly_positions(state: "BrowserState") -> dict[str, dict[str, Any]]:
+    from sports_engine.venues.polymarket_auth import (
+        list_poly_positions,
+        resolve_polymarket_auth,
+    )
+
+    auth = getattr(state.args, "_polymarket_auth", None)
+    if auth is None:
+        auth = resolve_polymarket_auth(required=True)
+        state.args._polymarket_auth = auth
+    raw = list_poly_positions(auth)
+    game = str(state.game_code or "").upper()
     known = {r.ticker.upper() for r in state.rows}
     known.update(b.ticker.upper() for b in SESSION_BETS.bets)
-    try:
-        all_details = fetch_market_positions(state.args, tickers=None)
-        game = state.game_code.upper()
-        filtered = {
-            t: d
-            for t, d in all_details.items()
-            if game in t or t in known
+    out: dict[str, dict[str, Any]] = {}
+    for slug, d in raw.items():
+        key = str(slug).upper()
+        if game and game not in key and key not in known:
+            continue
+        out[key] = {
+            "net": int(d["net"]),
+            "title": str(d.get("title") or ""),
+            "paid_dollars": d.get("paid_dollars"),
+            "avg_cents": d.get("avg_cents"),
+            "now_cents": d.get("now_cents"),
+            "source": "polymarket",
         }
+    from sports_engine.venues.polymarket_client import best_contract_bid
+
+    for key, d in out.items():
+        slug = str(raw.get(key, {}).get("slug") or key).lower()
+        side = "YES" if int(d["net"]) > 0 else "NO"
+        bid = best_contract_bid(slug, side)
+        if bid is not None:
+            d["now_cents"] = int(round(bid * 100))
+    return out
+
+
+def refresh_exchange_positions(state: "BrowserState") -> str:
+    """Pull exchange positions for known game tickers (+ session bets)."""
+    backends = parse_backend_names(getattr(state.args, "backend", "kalshi"))
+    filtered: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    if "kalshi" in backends:
+        try:
+            resolve_auth_settings(state.args, required=True)
+            known = {r.ticker.upper() for r in state.rows}
+            known.update(b.ticker.upper() for b in SESSION_BETS.bets)
+            all_details = fetch_market_positions(state.args, tickers=None)
+            game = str(state.game_code or "").upper()
+            for t, d in all_details.items():
+                if game in t or t in known:
+                    filtered[t] = d
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"kalshi: {extra}")
+    if "polymarket" in backends:
+        try:
+            filtered.update(_refresh_poly_positions(state))
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"polymarket: {extra}")
+    if filtered:
         SESSION_BETS.set_exchange_positions(
             {t: int(d["net"]) for t, d in filtered.items()},
             details=filtered,
         )
-        return f"positions refreshed: {len(filtered)} open (YES net)"
-    except Exception as exc:  # noqa: BLE001
-        SESSION_BETS.positions_error = str(exc)
-        return f"positions refresh failed: {exc}"
+        msg = f"positions refreshed: {len(filtered)} open (YES net)"
+        if errors:
+            msg += " · " + "; ".join(errors)
+        return msg
+    if errors:
+        SESSION_BETS.positions_error = "; ".join(errors)
+        return f"positions refresh failed: {SESSION_BETS.positions_error}"
+    SESSION_BETS.set_exchange_positions({}, details={})
+    return "positions refreshed: 0 open (YES net)"
 
 
 def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
@@ -1824,7 +1937,7 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
         items.append(
             {
                 "ticker": ticker,
-                "title": title_by.get(ticker, ""),
+                "title": title_by.get(ticker, "") or str(detail.get("title") or ""),
                 "qty": qty,
                 "side": side,
                 "source": "exchange",
@@ -1832,6 +1945,7 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
                 "net": int(net),
                 "paid_dollars": detail.get("paid_dollars"),
                 "avg_cents": detail.get("avg_cents"),
+                "now_cents": detail.get("now_cents"),
             }
         )
         seen.add(ticker)
@@ -3118,9 +3232,7 @@ def _college_mode(state: BrowserState) -> bool:
 
 
 def _nhl_mode(state: BrowserState) -> bool:
-    if str(state.seed_series or "").upper().startswith("KXNHL"):
-        return True
-    return is_nhl_rows(state.rows)
+    return nhl_from_seed(state.seed_series, state.rows)
 
 
 def _nfl_mode(state: BrowserState) -> bool:
@@ -3138,6 +3250,39 @@ def _team_play_mode(state: BrowserState) -> bool:
     if _nfl_mode(state):
         return not bool(getattr(state, "script_mode", False))
     return False
+
+
+def _team_before_kind(q: PlayQuery) -> bool:
+    """`b fg` / `buf fg` is team-first; `/ fg m` is kind-first (NFL FG ladder)."""
+    kind = str(q.kind or "")
+    if kind == "fg":
+        keys = KIND_FG
+    elif kind == "td":
+        keys = KIND_TD
+    elif kind == "saf":
+        keys = KIND_SAF
+    else:
+        return False
+    toks = str(q.raw or "").lower().split()
+    kind_at = next((i for i, tok in enumerate(toks) if tok in keys), None)
+    if kind_at is None:
+        return False
+    return any(tok not in RESERVED for tok in toks[:kind_at])
+
+
+def _use_team_play(state: BrowserState, q: PlayQuery) -> bool:
+    if _team_play_mode(state):
+        return True
+    if not _nfl_mode(state) or not bool(getattr(state, "script_mode", False)):
+        return False
+    if bool(getattr(state, "pp_mode", False)) or q.kind not in {"fg", "td", "saf"}:
+        return False
+    if not q.name_tokens or state.session is None:
+        return False
+    st = state.session.state()
+    if not resolve_game_team(q.name_tokens[0], st.away, st.home):
+        return False
+    return _team_before_kind(q)
 
 
 def prompt_marker(state: BrowserState) -> str:
@@ -3274,7 +3419,7 @@ def confirm_td_draft(state: BrowserState) -> None:
         return infer_intent(row, side, game_code=state.game_code, reason=str(reason or ""),) if row else None
 
     if not state.script_mode and want_kalshi:
-        brute = bool(getattr(state.args, "brute_force", False))
+        brute = bool(getattr(state.args, "brute_force", False)) or getattr(state.args, "brute_price", None) is not None
         tickers = [b.market_id for b in armed]
         if tickers and not brute:
             state.tracker.ensure_quotes(tickers, force=True)
@@ -3303,6 +3448,7 @@ def confirm_td_draft(state: BrowserState) -> None:
                 else:
                     failed.append(item.ticker)
                     missed.append(short_label(status, 40))
+                    _note(f"ORDER STATUS: {status}")
         finally:
             state.order_busy = False
             state.last_order_ts = time.time()
@@ -3316,6 +3462,7 @@ def confirm_td_draft(state: BrowserState) -> None:
         qty = _play_quantity(state)
         live = bool(getattr(state.args, "live", False))
         poly_jobs = []
+        poly_seen: set[tuple[str, str]] = set()
         for bet in armed:
             intent = _intent_for(bet)
             if intent is None:
@@ -3328,7 +3475,28 @@ def confirm_td_draft(state: BrowserState) -> None:
                 poly_skipped += 1
                 _note(f"ORDER SKIPPED: {result.note}")
                 continue
-            poly_jobs.append(poly.submit(intent, resolved, quantity=qty, live=live))
+            extra = resolved.extra if isinstance(getattr(resolved, "extra", None), dict) else {}
+            api_side = poly_api_side(
+                intent,
+                long_team=extra.get("long_team"),
+                short_team=extra.get("short_team"),
+                aliases=getattr(poly, "team_aliases", None),
+            )
+            key = (str(resolved.market_id or "").lower(), api_side)
+            if key in poly_seen:
+                _note(
+                    f"ORDER SKIPPED: duplicate {resolved.market_id} {api_side}"
+                )
+                continue
+            poly_seen.add(key)
+            result = poly.submit(
+                intent, resolved, quantity=qty, live=live, context=state.args
+            )
+            if result.status == "failed":
+                poly_skipped += 1
+                _note(f"ORDER STATUS: {result.note}")
+                continue
+            poly_jobs.append(result)
         for result in poly_jobs:
             _note(f"ORDER SUBMITTING: {result.note}")
         for result in poly_jobs:
@@ -3367,24 +3535,42 @@ def confirm_td_draft(state: BrowserState) -> None:
             pass
     state.draft = None
     ready_n = len(armed)
+    live = bool(getattr(state.args, "live", False))
+    sent_n = len(submitted) + poly_submitted
     state.confirm_report = {
         "ready": ready_n,
-        "submitted": len(submitted),
+        "submitted": sent_n,
+        "kalshi_submitted": len(submitted),
         "skipped": len(skipped),
         "failed": len(failed),
+        "live": live,
     }
     extra = f" · missed {len(missed)}" if missed else ""
-    poly_bit = ""
+    bits: list[str] = []
+    if want_kalshi:
+        mode = "LIVE" if live else "DRY-RUN"
+        bits.append(f"KALSHI {mode} {len(submitted)}/{ready_n}")
     if want_poly:
         state.confirm_report["polymarket_submitted"] = poly_submitted
         state.confirm_report["polymarket_skipped"] = poly_skipped
-        poly_bit = (
-            f" · POLYMARKET SUBMITTED {poly_submitted} SKIPPED {poly_skipped} (dry-run)"
-        )
-    state.message = (
-        f"SUBMITTED {len(submitted)} · SKIPPED {len(skipped)} · FAILED {len(failed)}"
-        f" · sent {len(submitted)}/{ready_n}{extra}{poly_bit} · {recorded}"
-    )
+        if live:
+            bits.append(
+                f"POLYMARKET LIVE submitted {poly_submitted}/{ready_n}"
+                + (f" skipped {poly_skipped}" if poly_skipped else "")
+            )
+        else:
+            bits.append(
+                f"POLYMARKET DRY-RUN simulated {poly_submitted}/{ready_n}"
+                + (f" skipped {poly_skipped}" if poly_skipped else "")
+                + " (not live)"
+            )
+    if len(skipped):
+        bits.append(f"SKIPPED {len(skipped)}")
+    if len(failed):
+        bits.append(f"FAILED {len(failed)}")
+    bits.append(f"sent {sent_n}/{ready_n}{extra}")
+    state.message = f"{' · '.join(bits)} · {recorded}"
+
     state.filter_text = ""
     state.committed_player = ""
     state.cursor = 0
@@ -3466,24 +3652,6 @@ def handle_filter_enter(state: BrowserState) -> None:
         and not q.name_tokens
         and state.session is not None
     ):
-        if q.extra in {"nopat", "no2pt"}:
-            if not state.session.pending_extra_team:
-                state.message = "no TD waiting for PAT/2PT"
-                return
-            pending_before = state.session.pending_extra_team
-            before_n = len(state.session.store.events())
-            state.message = apply_extra_miss(state.session, q.extra)
-            state.session.record_play(
-                kind="miss",
-                label=state.message,
-                n_events=len(state.session.store.events()) - before_n,
-                sent=[],
-                pending_extra_before=pending_before,
-            )
-            state.filter_text = ""
-            state.cursor = 0
-            leave_filter_mode(state)
-            return
         if not state.session.pending_extra_team:
             state.message = "no TD waiting for PAT/2PT"
             return
@@ -3560,6 +3728,9 @@ def handle_filter_enter(state: BrowserState) -> None:
         draft, _cands, msg = arm_qend_draft(
             state.session, state.rows, quantity=_play_quantity(state)
         )
+        if draft is None:
+            state.message = msg
+            return
         state.draft = draft
         state.filter_text = "qend "
         state.message = msg
@@ -3579,7 +3750,7 @@ def handle_filter_enter(state: BrowserState) -> None:
         )
     ):
         state.pp_mode = False
-    if q.kind == "td" and _team_play_mode(state) and state.session is not None:
+    if q.kind == "td" and _use_team_play(state, q) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"td which team? {st.away.lower()} / {st.home.lower()}"
@@ -3630,7 +3801,7 @@ def handle_filter_enter(state: BrowserState) -> None:
         state.message = msg
         _log_script_draft(state)
         return
-    if q.kind == "fg" and _team_play_mode(state) and state.session is not None:
+    if q.kind == "fg" and _use_team_play(state, q) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"fg which team? {st.away.lower()} / {st.home.lower()}"
@@ -4220,6 +4391,33 @@ def rows_from_polymarket_event(event: dict[str, Any], *, sport: str = "nhl") -> 
     return out
 
 
+def restamp_poly_rows(rows: list[MarketRow], sport: str) -> list[MarketRow]:
+    """Rebuild Poly cache rows so series/floor match current classify (not NHL stamps)."""
+    out: list[MarketRow] = []
+    for row in rows:
+        raw = row.raw if isinstance(getattr(row, "raw", None), dict) else {}
+        poly = bool(
+            raw.get("sportsMarketType")
+            or raw.get("marketSides")
+            or looks_polymarket_game(row.ticker)
+        )
+        if not poly:
+            out.append(row)
+            continue
+        classified = classify_polymarket_market(raw or {"slug": row.ticker, "title": row.title}, sport=sport)
+        rec = dict(raw)
+        rec["ticker"] = classified.slug or row.ticker
+        rec["event_ticker"] = row.event_ticker or rec.get("event_ticker") or ""
+        rec["series_ticker"] = series_for_market(classified) or "POLYMARKET"
+        rec["floor_strike"] = classified.floor
+        rec["title"] = classified.title or row.title
+        rec.setdefault("yes_sub_title", row.yes_sub_title)
+        rec.setdefault("status", row.status)
+        rebuilt = market_row_from_raw(rec)
+        out.append(rebuilt if rebuilt is not None else row)
+    return out
+
+
 def polymarket_hit_lines(rows: list[MarketRow]) -> list[str]:
     counts: dict[str, int] = {}
     series_for: dict[str, str] = {}
@@ -4248,7 +4446,7 @@ def attach_venues(state: BrowserState) -> None:
     if "polymarket" not in names:
         return
     seed = str(state.seed_series or "").upper()
-    sport = "nhl" if seed.startswith("KXNHL") else "ncaaf" if seed.startswith("KXNCAAF") else "nfl"
+    sport = sport_from_seed(seed)
     aliases = {}
     if state.session is not None:
         st = state.session.state()
@@ -4271,6 +4469,25 @@ def attach_venues(state: BrowserState) -> None:
             and (row.raw.get("sportsMarketType") or row.raw.get("marketSides"))
         ]
     state.polymarket = venue
+    try:
+        from sports_engine.venues.polymarket_auth import resolve_polymarket_auth
+
+        poly_auth = resolve_polymarket_auth(required=False)
+    except Exception as extra:  # noqa: BLE001
+        eprint(f"polymarket auth: {extra}")
+        poly_auth = None
+    if poly_auth is not None:
+        state.args._polymarket_auth = poly_auth
+        eprint(
+            f"polymarket auth: key={poly_auth.key_id_hint} "
+            f"source={poly_auth.key_id_source}"
+        )
+    else:
+        eprint(
+            "polymarket auth: missing "
+            "(~/.config/kalshi-multiplex-orderbook/polymarket-key-id.txt; "
+            "./check_api_keys.py --prod)"
+        )
 
 
 def make_headless_state(
@@ -4286,7 +4503,7 @@ def make_headless_state(
         rows=rows,
         tracker=NullBookTracker(),
         args=args,
-        session=make_browse_session(game_code, rows),
+        session=make_browse_session(game_code, rows, seed_series=seed_series),
         mode="markets",
         category="all",
         script_mode=True,
@@ -4378,7 +4595,8 @@ NFL prompt  (no market list, no /)
   pp            drop into pp> ; Tab Last,First (All then J vs D), then td re
   pp watson td re
   pat / 2pt     extra point after a sent TD
-  qend          end this quarter (Q2 also 1H)
+  nopat / no2pt missed PAT or failed 2PT (0 pts, clears extra)
+  qend          end this quarter (Q2 also 1H; blocked while extra pending)
   o             orders
   rb            undo last play, then y/n to sell those legs
   empty Enter   send the armed bundle
@@ -4421,8 +4639,7 @@ def format_startup_lines(state: BrowserState) -> list[str]:
         n = len(getattr(state.polymarket, "markets", None) or [])
         body = paint(args, "muted", f"{ident}  {n} markets")
         tag = paint(args, "venue_polymarket", "<polymarket>")
-        poly_live = paint(args, "dry", "dry-run")
-        lines.append(f"{body}  {tag}  {poly_live}")
+        lines.append(f"{body}  {tag}  {live}")
     if not lines:
         lines.append(
             f"{paint(args, 'muted', f'{state.seed_series}-{state.game_code}  {len(state.rows)} markets')}  {live}"
@@ -4494,36 +4711,55 @@ def preview_venue_legs(state: BrowserState) -> list[dict[str, Any]]:
     base = _draft_legs(state)
     if "polymarket" not in names:
         return [{**leg, "venue": "kalshi"} for leg in base]
-    if names == ("polymarket",):
-        return [{**leg, "venue": "polymarket"} for leg in base]
-    out: list[dict[str, Any]] = []
     poly = state.polymarket
+    only_poly = names == ("polymarket",)
+    out: list[dict[str, Any]] = []
     for leg in base:
-        out.append({**leg, "venue": "kalshi"})
+        if not only_poly:
+            out.append({**leg, "venue": "kalshi"})
         row = next(
             (r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()),
             None,
         )
         if row is None or poly is None:
+            if only_poly:
+                out.append({**leg, "venue": "polymarket"})
             continue
         side = BetSide.YES if str(leg["side"]).upper() == "YES" else BetSide.NO
         intent = infer_intent(
             row,
             side,
             game_code=state.game_code,
-            reason=str(leg["reason"] or ""),
         )
         if intent is None:
             continue
         resolved = poly.resolve(intent)
         if resolved is None:
+            if only_poly:
+                out.append(
+                    {
+                        **leg,
+                        "reason": leg.get("title") or intent.label or leg["reason"],
+                        "venue": "polymarket",
+                    }
+                )
             continue
+        extra = resolved.extra if isinstance(resolved.extra, dict) else {}
+        api_side = poly_api_side(
+            intent,
+            long_team=extra.get("long_team"),
+            short_team=extra.get("short_team"),
+            aliases=getattr(poly, "team_aliases", None),
+        )
+        outcome = extra.get("long_label") if api_side == "YES" else extra.get("short_label")
         out.append(
             {
-                "side": leg["side"],
+                "side": "BUY_LONG" if api_side == "YES" else "BUY_SHORT",
                 "ticker": resolved.market_id,
-                "reason": leg["reason"],
-                "title": resolved.title or leg.get("title") or "",
+                "reason": poly_bet_words(
+                    intent, resolved, api_side=api_side, outcome=str(outcome or "") or None
+                ),
+                "title": resolved.title or "",
                 "venue": "polymarket",
             }
         )
@@ -4550,15 +4786,40 @@ def format_draft_lines(state: BrowserState) -> list[str]:
     args = state.args
     lines = [paint(args, "ready", f"READY {len(legs)}")]
     for leg in legs:
-        label = leg["reason"] or leg["title"] or leg["ticker"]
-        venue = str(leg.get("venue") or venue_for_leg(
-            state,
-            str(leg["ticker"]),
-            next((r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()), None),
-        ))
-        body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
+        row = next(
+            (r for r in state.rows if r.ticker.upper() == str(leg["ticker"]).upper()),
+            None,
+        )
+        venue = str(leg.get("venue") or venue_for_leg(state, str(leg["ticker"]), row))
+        if venue == "kalshi" and row is not None:
+            from sports_engine.intents import infer_intent as _infer
+            label = _infer(
+                row,
+                str(leg["side"] or "yes"),
+                game_code=state.game_code,
+            ).label or leg["reason"] or leg["title"] or leg["ticker"]
+        else:
+            label = leg["reason"] or leg["title"] or leg["ticker"]
+        if venue == "polymarket" and str(label).startswith(("BUY_LONG", "BUY_SHORT")):
+            body = paint(args, "bet", f"  {label}  {leg['ticker']}")
+        else:
+            body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
         tag = paint(args, f"venue_{venue}", f"<{venue}>")
         lines.append(f"{body}  {tag}")
+        if bool(getattr(args, "verbose_weblinks", False)):
+            series = str(getattr(row, "series_ticker", "") or "") if row is not None else ""
+            event = ""
+            if venue == "polymarket":
+                slugs = getattr(args, "venue_slugs", None) or {}
+                event = str(slugs.get("polymarket") or getattr(row, "event_ticker", "") or "")
+            url = market_weblink(
+                venue=venue,
+                ticker=str(leg["ticker"]),
+                series=series,
+                event_slug=event,
+            )
+            if url:
+                lines.append(paint(args, "muted", f"    {url}"))
     if not legs:
         lines.append(paint(args, "muted", "  (nothing to send)"))
     lines.append(paint(args, "hint", "empty Enter sends · c cancels"))
@@ -4616,8 +4877,20 @@ def format_order_lines(state: BrowserState) -> list[str]:
             lines.append(paint(state.args, "muted", "no resting orders · no positions"))
         return lines
     if not items:
-        return [paint(state.args, "muted", "no orders")]
-    lines = [paint(state.args, "header", f"ORDERS {len(items)}")]
+        return [
+            paint(
+                state.args,
+                "muted",
+                "no session-dry sends (live o is exchange positions, not this log)",
+            )
+        ]
+    lines = [
+        paint(
+            state.args,
+            "header",
+            f"ORDERS {len(items)} session-dry (simulated; not live exchange)",
+        )
+    ]
     for it in items:
         lines.append(
             paint(
@@ -4781,9 +5054,10 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             else list(state.order_echo)
         )
         report = state.confirm_report or {}
-        if report:
+        if report and not bool(getattr(state.args, "_echo_orders", False)):
             lines.append(
-                f"SUBMITTED {int(report.get('submitted') or 0)} "
+                f"armed {int(report.get('ready') or 0)} "
+                f"sent {int(report.get('submitted') or 0)} "
                 f"SKIPPED {int(report.get('skipped') or 0)} "
                 f"FAILED {int(report.get('failed') or 0)}"
             )
@@ -4851,7 +5125,7 @@ def run_college_prompt(
         rows=rows,
         tracker=tracker,
         args=args,
-        session=make_browse_session(game_code, rows),
+        session=make_browse_session(game_code, rows, seed_series=seed_series),
         mode="markets",
         category="all",
     )
@@ -4866,10 +5140,10 @@ def run_college_prompt(
         args._color = bool(sys.stdout.isatty())
     banner_name = getattr(args, "banner", None)
     if not banner_name or str(banner_name) == "default":
-        seed = str(seed_series or "").upper()
-        if seed.startswith("KXNHL") or is_nhl_rows(rows):
+        sport = sport_from_seed(seed_series, rows)
+        if sport == "nhl":
             banner_name = "hockey"
-        elif seed.startswith("KXNCAAF") or seed.startswith("KXNFL") or is_college_rows(rows) or is_nfl_rows(rows):
+        elif sport in {"ncaaf", "nfl"}:
             banner_name = "football"
     banner = load_banner(banner_name)
     if banner:
@@ -4983,7 +5257,7 @@ def run_browser(
         rows=rows,
         tracker=tracker,
         args=args,
-        session=make_browse_session(game_code, rows),
+        session=make_browse_session(game_code, rows, seed_series=seed_series),
     )
     attach_venues(state)
 
@@ -5259,7 +5533,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Sports trader: one play language (f g, pend, td) across venues. "
             "Requires --demo or --prod for the Kalshi catalog. Default dry-run. "
-            "--live submits Kalshi orders only. Polymarket is always dry-run."
+            "--live submits Kalshi and Polymarket US orders."
         )
     )
 
@@ -5284,7 +5558,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Where to execute: kalshi, polymarket, all, or a CSV. "
             "Play commands stay the same. Missing venue markets skip. "
-            "Polymarket is dry-run only."
+            "--live submits both venues."
         ),
     )
     p.add_argument(
@@ -5350,7 +5624,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             f"Skip the orderbook. BUY YES and BUY NO IOC at {BRUTE_FORCE_CENTS}c "
-            "for --count. SELL still prices from the live book."
+            "(or --brute-price) for --count. SELL still prices from the live book."
+        ),
+    )
+    p.add_argument(
+        "--brute-price",
+        type=parse_brute_price,
+        default=None,
+        help=(
+            f"IOC limit with --brute-force instead of {BRUTE_FORCE_CENTS}c. "
+            "Cents or dollars: 95 or 0.95. Implies --brute-force."
+        ),
+    )
+    p.add_argument(
+        "--limit-ceiling",
+        type=parse_brute_price,
+        default=None,
+        help=(
+            f"Cap BUY limit at this price (default {BRUTE_FORCE_CENTS}c). "
+            "Ask+slip cannot exceed it. 97 or 0.97."
+        ),
+    )
+    p.add_argument(
+        "--verbose-weblinks",
+        action="store_true",
+        help=(
+            "On READY, print a clickable https URL under each Kalshi ticker "
+            "and Polymarket slug."
         ),
     )
     p.add_argument(
@@ -5660,11 +5960,8 @@ def main(argv: list[str] | None = None) -> int:
         eprint(f"error: {exc}")
         return 2
     args.venue_slugs = venue_slugs
-    if "polymarket" in names:
-        eprint(
-            "Polymarket US is dry-run only in this slice; --live never submits "
-            "Polymarket orders"
-        )
+    if "polymarket" in names and args.live:
+        eprint("Polymarket --live POSTs /v1/orders with config keys")
     mode = "LIVE" if args.live else "DRY-RUN"
     if args.count is not None and args.count <= 0:
         eprint("error: --count must be positive")
@@ -5675,17 +5972,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.slippage_cents < 0:
         eprint("error: --slippage-cents must be >= 0")
         return 2
+    if getattr(args, "brute_price", None) is not None:
+        args.brute_force = True
     brute = bool(getattr(args, "brute_force", False))
+    brute_cents = brute_limit_cents(args)
     if brute:
         eprint(
             f"BRUTE-FORCE: BUY YES/NO x{effective_count_yes(args)} "
-            f"IOC {BRUTE_FORCE_CENTS}c (no book). SELL still uses the book."
+            f"IOC {brute_cents}c (no book). SELL still uses the book."
         )
     if args.live:
         eprint(
             f"LIVE mode: Enter on a market will BUY YES x{effective_count_yes(args)} "
             + (
-                f"IOC {BRUTE_FORCE_CENTS}c."
+                f"IOC {brute_cents}c."
                 if brute
                 else f"(ask+{args.slippage_cents}c IOC). Prefer --demo for first tests."
             )
@@ -5770,6 +6070,8 @@ def main(argv: list[str] | None = None) -> int:
             row = market_row_from_raw(rec)
             if row is not None:
                 rows.append(row)
+        if "polymarket" in names:
+            rows = restamp_poly_rows(rows, sport_from_seed(seed_series, rows))
         hits = series_hit_counts(rows)
         loaded_cache = True
         eprint(f"loaded {len(rows)} markets from cache {cache_path}")
@@ -5779,7 +6081,7 @@ def main(argv: list[str] | None = None) -> int:
 
     poly_slug = venue_slugs.get("polymarket")
     if rows is None and poly_slug and "kalshi" not in venue_slugs:
-        sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+        sport = sport_from_seed(seed_series)
         _, poly_code = parse_game_input(poly_slug, backend="polymarket")
         eprint(f"discovery=polymarket_us events.retrieve_by_slug slug={poly_code}")
         event = retrieve_event_by_slug(poly_code)
@@ -5854,7 +6156,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             args._polymarket_event = event
-            sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+            sport = sport_from_seed(seed_series)
             poly_now = rows_from_polymarket_event(event, sport=sport)
             eprint_polymarket_hits(poly_now)
             eprint(
@@ -5865,7 +6167,7 @@ def main(argv: list[str] | None = None) -> int:
     poly_rows: list[MarketRow] = []
     poly_event = getattr(args, "_polymarket_event", None)
     if isinstance(poly_event, dict):
-        sport = "nhl" if str(seed_series).upper().startswith("KXNHL") else "nfl"
+        sport = sport_from_seed(seed_series)
         poly_rows = rows_from_polymarket_event(poly_event, sport=sport)
     elif names == ("polymarket",):
         poly_rows = list(rows or [])
@@ -5928,9 +6230,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.browse:
-        college = str(seed_series or "").upper().startswith("KXNCAAF") or is_college_rows(rows)
-        nhl = str(seed_series or "").upper().startswith("KXNHL") or is_nhl_rows(rows)
-        nfl = str(seed_series or "").upper().startswith("KXNFL") or is_nfl_rows(rows)
+        sport = sport_from_seed(seed_series, rows)
+        college = sport == "ncaaf"
+        nhl = sport == "nhl"
+        nfl = sport == "nfl"
         if college or nhl or nfl:
             kind = "NHL" if nhl else "NCAAF" if college else "NFL"
             eprint(

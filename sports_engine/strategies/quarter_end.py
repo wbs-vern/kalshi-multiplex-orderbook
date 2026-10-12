@@ -30,6 +30,10 @@ from ..catalog import (
     Q_TOTAL_SERIES,
     is_college_rows,
     market_id,
+    is_period_tie_row,
+    poly_slug_team_total_period,
+    poly_title_spread_team,
+    poly_winner_token,
     row_floor,
     row_series,
     team_abbrev_from_row,
@@ -85,13 +89,23 @@ def _settle_period(
         )
 
     if winner_series:
+        has_tie = False
         for row in rows:
             if row_series(row) != winner_series:
                 continue
             mid = market_id(row)
             suffix = mid.rsplit("-", 1)[-1]
-            team = team_abbrev_from_row(row, game_state.game_code)
-            if suffix == "TIE" or (team is None and "TIE" in suffix):
+            team = poly_winner_token(row) or team_abbrev_from_row(row, game_state.game_code)
+            if is_period_tie_row(row, team) or suffix == "TIE" or (team is None and "TIE" in suffix):
+                has_tie = True
+                break
+        for row in rows:
+            if row_series(row) != winner_series:
+                continue
+            mid = market_id(row)
+            suffix = mid.rsplit("-", 1)[-1]
+            team = poly_winner_token(row) or team_abbrev_from_row(row, game_state.game_code)
+            if is_period_tie_row(row, team) or suffix == "TIE" or (team is None and "TIE" in suffix):
                 add(
                     row,
                     BetSide.YES if winner is None else BetSide.NO,
@@ -100,20 +114,38 @@ def _settle_period(
             elif team == winner:
                 add(row, BetSide.YES, f"YES — {team} wins {label}")
             elif team in {away, home}:
+                poly_tok = poly_winner_token(row)
+                if winner is None and not has_tie and poly_tok is None:
+                    # Kalshi 2-way may void / $0.50; leave unarmed. Poly Yes/No still NOs.
+                    continue
                 add(row, BetSide.NO, f"NO — {team} wins {label}")
 
     if spread_series:
+        pts = {away: away_pts, home: home_pts}
         for row in rows:
             if row_series(row) != spread_series:
                 continue
-            team = team_abbrev_from_row(row, game_state.game_code)
-            floor = row_floor(row)
-            if team is None or floor is None:
+            title_team, mag = poly_title_spread_team(row, away, home)
+            if title_team is None or mag is None:
+                floor = row_floor(row)
+                if floor is None:
+                    continue
+                mag = abs(float(floor))
+                title_team = team_abbrev_from_row(row, game_state.game_code)
+            if title_team is None:
                 continue
-            if winner is not None and team == winner and margin > floor:
-                add(row, BetSide.YES, f"YES — {team} {label} by {floor}+")
+            scored = pts.get(title_team)
+            opp = home_pts if title_team == away else away_pts if title_team == home else None
+            if scored is None or opp is None:
+                if winner is not None and title_team == winner and margin > mag:
+                    add(row, BetSide.YES, f"YES — {title_team} {label} by {mag:g}+")
+                else:
+                    add(row, BetSide.NO, f"NO — {title_team} {label} by {mag:g}+")
+                continue
+            if scored - opp > mag:
+                add(row, BetSide.YES, f"YES — {title_team} {label} by {mag:g}+")
             else:
-                add(row, BetSide.NO, f"NO — {team} {label} by {floor}+")
+                add(row, BetSide.NO, f"NO — {title_team} {label} by {mag:g}+")
 
     if total_series:
         for row in rows:
@@ -128,8 +160,17 @@ def _settle_period(
                 add(row, BetSide.NO, f"NO — {label} over {floor}")
 
     if team_total_series:
+        half_series = set(NFL_H_TEAM_TOTAL_SERIES.values()) | set(
+            NCAAF_H_TEAM_TOTAL_SERIES.values()
+        )
+        game_series = {NFL_TEAM_TOTAL_SERIES, NCAAF_TEAM_TOTAL_SERIES}
         for row in rows:
             if row_series(row) != team_total_series:
+                continue
+            named, slug_period = poly_slug_team_total_period(market_id(row))
+            if named and team_total_series in half_series and slug_period is None:
+                continue
+            if named and team_total_series in game_series and slug_period is not None:
                 continue
             team = team_abbrev_from_row(row, game_state.game_code)
             floor = row_floor(row)

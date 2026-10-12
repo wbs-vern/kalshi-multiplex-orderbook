@@ -27,4 +27,19 @@ Resolution order:
 4. Split files `{prod,demo}.api-key-id` + `{prod,demo}.private-key.pem`
 5. Legacy prod-only `./grimm.txt` private key fallback
 
-Never commit real key ids or PEM files.
+Polymarket US (same directory):
+
+```text
+~/.config/kalshi-multiplex-orderbook/polymarket-key-id.txt
+~/.config/kalshi-multiplex-orderbook/polymarket-secret-key.txt
+```
+
+```bash
+chmod 600 ~/.config/kalshi-multiplex-orderbook/polymarket-secret-key.txt
+./check_api_keys.py --prod
+```
+
+Env overrides: `POLYMARKET_KEY_ID` / `POLYMARKET_SECRET_KEY`.
+Catalog discovery stays public; keys are for `api.polymarket.us` (balances and `--live` orders).
+
+Never commit real key ids, secrets, or PEM files.

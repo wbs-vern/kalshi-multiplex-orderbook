@@ -42,6 +42,11 @@ NHL_TEAM_ABBREVS = frozenset(
     }
 )
 TEAM_ABBREVS = NFL_TEAM_ABBREVS | NCAA_TEAM_ABBREVS | NHL_TEAM_ABBREVS
+POLY_LEAGUE_HEAD = frozenset({"NHL", "NFL", "NBA", "MLB", "NCAAF", "NCAAB", "CFB"})
+POLY_NCAA_ABBREV = {
+    "missr": "MIZZ",
+    "tamu": "TXAM",
+}
 Q_TOTAL_SERIES = {
     1: "KXNFL1QTOTAL",
     2: "KXNFL2QTOTAL",
@@ -146,7 +151,43 @@ def ticker_parts(ticker: str) -> tuple[str, str, str]:
     return parts[0], parts[1], "-".join(parts[2:])
 
 
+def _canon_poly_team(token: str) -> str:
+    raw = str(token or "").strip()
+    if not raw:
+        return raw.upper()
+    mapped = POLY_NCAA_ABBREV.get(raw.lower())
+    if mapped:
+        return mapped
+    up = raw.upper()
+    if up in TEAM_ABBREVS:
+        return up
+    hits = [code for code in NCAA_TEAM_ABBREVS if code.endswith(up) and len(code) <= len(up) + 1]
+    if len(hits) == 1:
+        return hits[0]
+    return up
+
+
+def teams_from_poly_slug(slug: str) -> tuple[str, str] | None:
+    parts = [p for p in re.split(r"[^a-z0-9]+", str(slug or "").lower()) if p]
+    if not parts or parts[0].upper() not in POLY_LEAGUE_HEAD:
+        return None
+    body = parts[1:]
+    if (
+        len(body) >= 5
+        and re.fullmatch(r"\d{4}", body[-3])
+        and re.fullmatch(r"\d{2}", body[-2])
+        and re.fullmatch(r"\d{2}", body[-1])
+    ):
+        body = body[:-3]
+    if len(body) != 2:
+        return None
+    return _canon_poly_team(body[0]), _canon_poly_team(body[1])
+
+
 def teams_from_game_code(game_code: str) -> tuple[str, str]:
+    poly = teams_from_poly_slug(game_code)
+    if poly is not None:
+        return poly
     text = str(game_code or "").upper().strip()
     tokens = [t for t in re.split(r"[^A-Z0-9]+", text) if t]
     codes = [t for t in tokens if t in TEAM_ABBREVS]
@@ -174,6 +215,26 @@ def is_college_rows(rows: Sequence[Any]) -> bool:
 
 def is_nhl_rows(rows: Sequence[Any]) -> bool:
     return any(str(row_series(row)).startswith("KXNHL") for row in rows)
+
+
+def sport_from_seed(seed: str, rows: Sequence[Any] | None = None) -> str:
+    text = str(seed or "").upper()
+    if text.startswith("KXNHL"):
+        return "nhl"
+    if text.startswith("KXNCAAF"):
+        return "ncaaf"
+    if text.startswith("KXNFL"):
+        return "nfl"
+    if rows:
+        if is_college_rows(rows):
+            return "ncaaf"
+        if is_nhl_rows(rows):
+            return "nhl"
+    return "nfl"
+
+
+def nhl_from_seed(seed: str, rows: Sequence[Any] | None = None) -> bool:
+    return sport_from_seed(seed, rows) == "nhl"
 
 
 def is_nfl_rows(rows: Sequence[Any]) -> bool:
@@ -434,6 +495,9 @@ def resolve_game_team(token: str, away: str, home: str) -> str | None:
         return None
     teams = [str(away or "").upper(), str(home or "").upper()]
     teams = [t for t in teams if t]
+    canon = _canon_poly_team(tok)
+    if canon in teams:
+        return canon
     exact = [t for t in teams if t == tok]
     if len(exact) == 1:
         return exact[0]
@@ -572,27 +636,156 @@ def market_id(row: Any) -> str:
     return str(getattr(row, "ticker", "") or "").upper()
 
 
+def poly_slug_team_total_period(ticker: str) -> tuple[bool, int | None]:
+    """True if slug names a team-total book. tt1h/tt2h vs full-game tt."""
+    text = str(ticker or "").lower()
+    if "-tt1h-" in text:
+        return True, 1
+    if "-tt2h-" in text:
+        return True, 2
+    if re.search(r"(?:^|-)tt-[a-z0-9]", text) and "-tt1h-" not in text and "-tt2h-" not in text:
+        return True, None
+    return False, None
+
+
+def poly_spread_sides(row: Any) -> tuple[str | None, str | None]:
+    """(long_team, short_team) from marketSides; empty if not a two-sided Poly book."""
+    raw = getattr(row, "raw", None)
+    if not isinstance(raw, dict):
+        return None, None
+    long_abbr = short_abbr = None
+    for side in raw.get("marketSides") or []:
+        if not isinstance(side, dict):
+            continue
+        team = side.get("team") if isinstance(side.get("team"), dict) else {}
+        abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
+        if not abbr:
+            continue
+        canon = _canon_poly_team(abbr)
+        if side.get("long") is True:
+            long_abbr = canon
+        elif side.get("long") is False:
+            short_abbr = canon
+    return long_abbr, short_abbr
+
+
+_TITLE_SHORT_SPREAD = re.compile(r"^([A-Za-z]{2,4})\s+([+-]\d+(?:\.\d+)?)")
+_WINS_BY_OVER = re.compile(
+    r"^(.+?)\s+wins by over\s+(\d+(?:\.\d+)?)", re.I
+)
+_WINNER_SLUG_TEAM = re.compile(
+    r"-winner-(?:[1-4]q|[12]h)-([a-z0-9]+)$", re.I
+)
+_TT_SLUG_TEAM = re.compile(r"-tt(?:1h|2h)?-([a-z0-9]+)-", re.I)
+
+
+def poly_title_spread_team(
+    row: Any,
+    away: str | None = None,
+    home: str | None = None,
+) -> tuple[str | None, float | None]:
+    """Designated team and 'wins by over' threshold from Poly title/titleShort."""
+    raw = getattr(row, "raw", None)
+    if not isinstance(raw, dict):
+        raw = {}
+    ticker = str(getattr(row, "ticker", "") or raw.get("slug") or "").lower()
+    poly = bool(
+        raw.get("sportsMarketType")
+        or raw.get("titleShort")
+        or ticker.startswith(("asc-", "tsc-", "atc-", "aec-", "astatc-"))
+    )
+    if not poly:
+        return None, None
+    ts = str(raw.get("titleShort") or "").strip()
+    hit = _TITLE_SHORT_SPREAD.match(ts)
+    if hit:
+        return _canon_poly_team(hit.group(1)), abs(float(hit.group(2)))
+    title = str(raw.get("title") or getattr(row, "title", "") or "").strip()
+    hit = _WINS_BY_OVER.match(title)
+    if hit:
+        blob = hit.group(1).upper()
+        mag = abs(float(hit.group(2)))
+        for code in (away, home):
+            if not code:
+                continue
+            up = str(code).upper()
+            if up in blob.split() or blob.startswith(up + " ") or blob == up:
+                return up, mag
+        if "BILL" in blob and (away or home) in {"BUF", "BILLS"}:
+            return "BUF", mag
+        if "RAM" in blob:
+            return "LAR", mag
+        mapped = _canon_poly_team(hit.group(1).split()[-1] if hit.group(1) else "")
+        if mapped:
+            return mapped, mag
+        return None, mag
+    return None, None
+
+
+def poly_winner_token(row: Any) -> str | None:
+    slug = str(getattr(row, "ticker", "") or "").lower()
+    hit = _WINNER_SLUG_TEAM.search(slug)
+    if not hit:
+        return None
+    tok = hit.group(1).upper()
+    if tok in {"DRAW", "TIE"}:
+        return "TIE"
+    return _canon_poly_team(tok)
+
+
+def is_period_tie_row(row: Any, team: str | None = None) -> bool:
+    tok = poly_winner_token(row)
+    if tok == "TIE":
+        return True
+    t = str(team or "").upper()
+    if t in {"TIE", "DRAW"}:
+        return True
+    slug = str(getattr(row, "ticker", "") or "").lower()
+    if slug.endswith("-draw") or slug.endswith("-tie"):
+        return True
+    title = str(getattr(row, "title", "") or "").lower()
+    return title.startswith("tie")
+
+
 def team_abbrev_from_row(
     row: Any,
     game_code: str,
     teams: Sequence[str] | None = None,
 ) -> str | None:
+    ticker = str(getattr(row, "ticker", "") or "")
+    slug = ticker.lower()
+    win = poly_winner_token(row)
+    if win:
+        return win
+    tt = _TT_SLUG_TEAM.search(slug)
+    if tt:
+        return _canon_poly_team(tt.group(1))
+    title_team, _mag = poly_title_spread_team(row)
+    if title_team:
+        return title_team
     raw = getattr(row, "raw", None)
+    first_abbr = None
     if isinstance(raw, dict):
         for side in raw.get("marketSides") or []:
             if not isinstance(side, dict):
                 continue
             team = side.get("team")
-            if isinstance(team, dict):
-                abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
-                if abbr:
-                    return abbr
-    suffix = ticker_parts(str(getattr(row, "ticker", "") or ""))[2]
+            if not isinstance(team, dict):
+                continue
+            abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
+            if abbr:
+                first_abbr = abbr
+                break
+    series = str(getattr(row, "series_ticker", "") or "").upper()
+    spreadish = "SPREAD" in series or "-pos-" in slug or "-neg-" in slug
+    if first_abbr and not spreadish:
+        return _canon_poly_team(first_abbr)
+    suffix = ticker_parts(ticker)[2]
     codes = game_team_codes(game_code, teams)
     hits = [code for code in codes if suffix.startswith(code)]
     if hits:
         return max(hits, key=len)
     stripped = re.sub(r"\d+$", "", suffix)
     if stripped and (stripped in TEAM_ABBREVS or stripped in codes):
-        return stripped
+        return _canon_poly_team(stripped)
     return None

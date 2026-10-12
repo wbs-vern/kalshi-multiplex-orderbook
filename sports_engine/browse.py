@@ -11,6 +11,8 @@ from typing import Any, Sequence
 from .catalog import (
     find_player_first_td,
     football_team,
+    nhl_from_seed,
+    sport_from_seed,
     is_college_rows,
     is_nhl_rows,
     player_sort_names,
@@ -52,9 +54,14 @@ class DraftPlay:
     clock: str | None = None
 
 
-def make_browse_session(game_code: str, rows: Sequence[Any]) -> SportsSession:
+def make_browse_session(
+    game_code: str,
+    rows: Sequence[Any],
+    *,
+    seed_series: str = "",
+) -> SportsSession:
     away, home = teams_from_rows(rows, game_code)
-    if is_nhl_rows(rows):
+    if nhl_from_seed(seed_series, rows):
         engines = [NhlGoalStrategy(rows), NhlPeriodStrategy(rows)]
     else:
         engines = [TdClusterStrategy(rows), FgLadderStrategy(rows), QuarterEndStrategy(rows)]
@@ -345,7 +352,16 @@ def arm_extra_draft(
         team_key=str(team).lower(),
         display=team,
     )
-    label = "+1 PAT" if extra == "pat" else "+2 2PT"
+    if extra == "pat":
+        label = "+1 PAT"
+    elif extra == "2pt":
+        label = "+2 2PT"
+    elif extra == "nopat":
+        label = "missed PAT"
+    elif extra == "no2pt":
+        label = "failed 2PT"
+    else:
+        label = extra
     hint = "Enter confirms send" if cands else f"no new overs · Enter records {label}"
     return draft, cands, format_candidates(cands, armed=True) + f" · {team} {label} · {hint}"
 
@@ -364,33 +380,45 @@ def apply_extra_draft(session: SportsSession, draft: DraftPlay) -> str:
             ),
             evaluate=False,
         )
+    else:
+        session.ingest(
+            GameEvent(
+                type=EventType.OTHER,
+                team=draft.team,
+                payload={"points": 0, "extra": extra},
+                source="browse-confirm",
+                raw=extra,
+            ),
+            evaluate=False,
+        )
     session.pending_extra_team = None
     st = session.state()
-    label = "PAT" if extra == "pat" else "2PT"
+    if extra == "nopat":
+        bit = f"{draft.team} missed PAT"
+    elif extra == "no2pt":
+        bit = f"{draft.team} failed 2PT"
+    else:
+        bit = f"{draft.team} {'PAT' if extra == 'pat' else '2PT'} +{add}"
     return (
-        f"recorded {draft.team} {label} +{add} · "
+        f"recorded {bit} · "
         f"Q{st.quarter} {st.away} {st.away_score}-{st.home_score} {st.home}"
     )
 
 
 def apply_extra_miss(session: SportsSession, extra: str) -> str:
     team = session.pending_extra_team
-    session.ingest(
-        GameEvent(
-            type=EventType.OTHER,
-            team=team,
-            payload={"points": 0, "extra": extra},
-            source="browse-confirm",
-            raw=extra,
-        ),
-        evaluate=False,
+    if not team:
+        return "no TD waiting for PAT/2PT"
+    draft = DraftPlay(
+        player="",
+        name_tokens=(),
+        kind="extra",
+        intent=extra,
+        team=team,
+        team_key=str(team).lower(),
+        display=team,
     )
-    session.pending_extra_team = None
-    st = session.state()
-    return (
-        f"recorded {team or '?'} {extra} · "
-        f"Q{st.quarter} {st.away} {st.away_score}-{st.home_score} {st.home}"
-    )
+    return apply_extra_draft(session, draft)
 
 
 def apply_safety_draft(session: SportsSession, draft: DraftPlay) -> str:
@@ -690,6 +718,13 @@ def arm_qend_draft(
     quantity: int = 1,
     previous: DraftPlay | None = None,
 ) -> tuple[DraftPlay | None, list[CandidateBet], str]:
+    pending = session.pending_extra_team
+    if pending:
+        return (
+            None,
+            [],
+            f"extra {pending} pending · pat / 2pt / nopat / no2pt",
+        )
     st = session.state()
     if previous is not None:
         for armed_id in previous.armed_ids:

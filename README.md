@@ -34,6 +34,12 @@ chmod 600 ~/.config/kalshi-multiplex-orderbook/prod.env
 # Still supported: process env vars
 # export KALSHI_PROD_API_KEY_ID='your-prod-key-id'
 # export KALSHI_PROD_PRIVATE_KEY_FILE="$HOME/path/to/prod_private_key.pem"
+
+# Polymarket US (same config dir)
+# printf '%s\n' "$KEY_ID" > ~/.config/kalshi-multiplex-orderbook/polymarket-key-id.txt
+# printf '%s\n' "$SECRET" > ~/.config/kalshi-multiplex-orderbook/polymarket-secret-key.txt
+# chmod 600 ~/.config/kalshi-multiplex-orderbook/polymarket-secret-key.txt
+./check_api_keys.py --prod
 ```
 
 ### Watch a series (library)
