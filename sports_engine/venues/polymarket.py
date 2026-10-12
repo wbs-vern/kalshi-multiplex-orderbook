@@ -732,30 +732,25 @@ class PolymarketVenue:
         if context is not None and getattr(context, "brute_price", None) is not None:
             brute = True
         slip = int(getattr(context, "slippage_cents", 1) or 0) if context is not None else 1
+        ceil_raw = getattr(context, "limit_ceiling", None) if context is not None else None
+        if ceil_raw is None:
+            ceiling = BRUTE_FORCE_USD
+        else:
+            ceiling = min(0.99, max(0.01, int(ceil_raw) / 100.0))
         ask = None if brute else best_contract_ask(market.market_id, api_side)
         if brute:
             cents = getattr(context, "brute_price", None) if context is not None else None
             if cents is None:
-                contract_price = BRUTE_FORCE_USD
+                contract_price = ceiling
             else:
                 contract_price = min(0.99, max(0.01, int(cents) / 100.0))
             used_brute = True
         elif ask is None:
-            bit = "YES" if api_side == "YES" else "NO"
-            return VenueResult(
-                venue=self.name,
-                status="failed",
-                intent=intent,
-                market_id=market.market_id,
-                note=(
-                    f"POLYMARKET BLOCKED {human} ({market.market_id}): no {bit} ask yet "
-                    "(wait for book, or --brute-force)"
-                ),
-                dry_run=True,
-            )
+            used_brute = False
+            contract_price = ceiling
         else:
             used_brute = False
-            contract_price = min(0.99, max(0.01, round(ask + slip / 100.0, 2)))
+            contract_price = min(ceiling, max(0.01, round(ask + slip / 100.0, 2)))
         try:
             resp = create_order(
                 auth,
@@ -783,14 +778,20 @@ class PolymarketVenue:
         note = f"POLYMARKET LIVE BUY {want_side} {human} ({market.market_id}) qty={quantity} "
         if used_brute:
             note += f"brute-force limit={contract_price:.2f} tif=immediate_or_cancel"
-        else:
+        elif ask is not None:
             note += f"ask={ask:.2f} limit={contract_price:.2f}"
+        else:
+            note += f"limit={contract_price:.2f}"
         if order_id:
             note += f" id={order_id}"
+        fill_bit = format_poly_fill(resp, quantity) if isinstance(resp, dict) else " filled=?"
+        if "filled=?" in fill_bit and order_id:
             try:
-                note += format_poly_fill(get_order(auth, order_id), quantity)
-            except Exception:  # noqa: BLE001
-                note += " filled=?"
+                fill_bit = format_poly_fill(get_order(auth, order_id), quantity)
+            except Exception as extra:  # noqa: BLE001
+                err = str(extra).replace("\n", " ")[:80]
+                fill_bit = f" filled=? {err}"
+        note += fill_bit
         return VenueResult(
             venue=self.name,
             status="submitted",

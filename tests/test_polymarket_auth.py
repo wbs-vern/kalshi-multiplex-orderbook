@@ -9,6 +9,7 @@ from sports_engine.venues.polymarket_auth import (
     auth_headers,
     format_poly_fill,
     order_payload,
+    parse_poly_positions,
     resolve_polymarket_auth,
 )
 from sports_engine.venues.polymarket_client import best_contract_ask
@@ -102,6 +103,7 @@ class TestPolymarketAuth(unittest.TestCase):
         self.assertEqual(yes["intent"], "ORDER_INTENT_BUY_LONG")
         self.assertEqual(yes["price"]["value"], "0.97")
         self.assertEqual(yes["quantity"], 2)
+        self.assertTrue(yes["synchronousExecution"])
         no = order_payload(
             market_slug="abc", side="NO", quantity=1, contract_price=0.97
         )
@@ -148,15 +150,55 @@ class TestPolymarketAuth(unittest.TestCase):
                 {"cumQuantity": 1, "quantity": 1, "state": "ORDER_STATE_FILLED"}, 1
             ),
         )
+        self.assertIn(
+            "filled=1/1",
+            format_poly_fill(
+                {
+                    "id": "ord-1",
+                    "executions": [
+                        {
+                            "type": "EXECUTION_TYPE_FILL",
+                            "lastShares": "1",
+                            "order": {
+                                "cumQuantity": 1,
+                                "quantity": 1,
+                                "state": "ORDER_STATE_FILLED",
+                            },
+                        }
+                    ],
+                },
+                1,
+            ),
+        )
+
+    def test_parse_poly_positions(self) -> None:
+        parsed = parse_poly_positions(
+            {
+                "positions": {
+                    "tsc-nfl-buf-lar-2026-10-12-1q-1pt5": {
+                        "netPositionDecimal": "1",
+                        "marketMetadata": {
+                            "slug": "tsc-nfl-buf-lar-2026-10-12-1q-1pt5",
+                            "title": "Over 1.5 total points in 1st quarter",
+                        },
+                    },
+                    "other-market": {"netPositionDecimal": "0"},
+                }
+            }
+        )
+        self.assertEqual(parsed["TSC-NFL-BUF-LAR-2026-10-12-1Q-1PT5"]["net"], 1)
+        self.assertNotIn("OTHER-MARKET", parsed)
 
     def test_parse_brute_price(self) -> None:
-        from sports_trader import brute_limit_cents, parse_brute_price
+        from sports_trader import brute_limit_cents, limit_ceiling_cents, parse_brute_price
 
         self.assertEqual(parse_brute_price("97"), 97)
         self.assertEqual(parse_brute_price("0.95"), 95)
         self.assertEqual(parse_brute_price("95c"), 95)
         self.assertEqual(brute_limit_cents(SimpleNamespace()), 97)
         self.assertEqual(brute_limit_cents(SimpleNamespace(brute_price=90)), 90)
+        self.assertEqual(limit_ceiling_cents(SimpleNamespace()), 97)
+        self.assertEqual(limit_ceiling_cents(SimpleNamespace(limit_ceiling=99)), 99)
 
     def _tmp(self):
         import tempfile

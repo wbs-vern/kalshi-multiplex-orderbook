@@ -956,6 +956,13 @@ def brute_limit_cents(args: argparse.Namespace | None = None) -> int:
     return clamp_price_cents(int(raw))
 
 
+def limit_ceiling_cents(args: argparse.Namespace | None = None) -> int:
+    raw = getattr(args, "limit_ceiling", None) if args is not None else None
+    if raw is None:
+        return BRUTE_FORCE_CENTS
+    return clamp_price_cents(int(raw))
+
+
 def with_kalshi(msg: str) -> str:
     text = str(msg or "")
     head = text.split(" ", 1)[0].upper()
@@ -1811,6 +1818,9 @@ def fetch_resting_orders(
 
 def refresh_live_portfolio(state: "BrowserState") -> str:
     pos_msg = refresh_exchange_positions(state)
+    backends = parse_backend_names(getattr(state.args, "backend", "kalshi"))
+    if "kalshi" not in backends:
+        return f"{pos_msg} · resting 0"
     try:
         orders = fetch_resting_orders(state.args, game_code=state.game_code)
         SESSION_BETS.set_exchange_orders(orders)
@@ -1820,31 +1830,69 @@ def refresh_live_portfolio(state: "BrowserState") -> str:
         return f"{pos_msg} · orders refresh failed: {exc}"
 
 
-def refresh_exchange_positions(state: "BrowserState") -> str:
-    """Pull exchange positions for known game tickers (+ session bets)."""
-    try:
-        resolve_auth_settings(state.args, required=True)
-    except Exception as exc:  # noqa: BLE001
-        SESSION_BETS.positions_error = str(exc)
-        return f"positions auth error: {exc}"
+def _refresh_poly_positions(state: "BrowserState") -> dict[str, dict[str, Any]]:
+    from sports_engine.venues.polymarket_auth import (
+        list_poly_positions,
+        resolve_polymarket_auth,
+    )
+
+    auth = getattr(state.args, "_polymarket_auth", None)
+    if auth is None:
+        auth = resolve_polymarket_auth(required=True)
+        state.args._polymarket_auth = auth
+    raw = list_poly_positions(auth)
+    game = str(state.game_code or "").upper()
     known = {r.ticker.upper() for r in state.rows}
     known.update(b.ticker.upper() for b in SESSION_BETS.bets)
-    try:
-        all_details = fetch_market_positions(state.args, tickers=None)
-        game = state.game_code.upper()
-        filtered = {
-            t: d
-            for t, d in all_details.items()
-            if game in t or t in known
+    out: dict[str, dict[str, Any]] = {}
+    for slug, d in raw.items():
+        key = str(slug).upper()
+        if game and game not in key and key not in known:
+            continue
+        out[key] = {
+            "net": int(d["net"]),
+            "title": str(d.get("title") or ""),
+            "source": "polymarket",
         }
+    return out
+
+
+def refresh_exchange_positions(state: "BrowserState") -> str:
+    """Pull exchange positions for known game tickers (+ session bets)."""
+    backends = parse_backend_names(getattr(state.args, "backend", "kalshi"))
+    filtered: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    if "kalshi" in backends:
+        try:
+            resolve_auth_settings(state.args, required=True)
+            known = {r.ticker.upper() for r in state.rows}
+            known.update(b.ticker.upper() for b in SESSION_BETS.bets)
+            all_details = fetch_market_positions(state.args, tickers=None)
+            game = str(state.game_code or "").upper()
+            for t, d in all_details.items():
+                if game in t or t in known:
+                    filtered[t] = d
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"kalshi: {extra}")
+    if "polymarket" in backends:
+        try:
+            filtered.update(_refresh_poly_positions(state))
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"polymarket: {extra}")
+    if filtered:
         SESSION_BETS.set_exchange_positions(
             {t: int(d["net"]) for t, d in filtered.items()},
             details=filtered,
         )
-        return f"positions refreshed: {len(filtered)} open (YES net)"
-    except Exception as exc:  # noqa: BLE001
-        SESSION_BETS.positions_error = str(exc)
-        return f"positions refresh failed: {exc}"
+        msg = f"positions refreshed: {len(filtered)} open (YES net)"
+        if errors:
+            msg += " · " + "; ".join(errors)
+        return msg
+    if errors:
+        SESSION_BETS.positions_error = "; ".join(errors)
+        return f"positions refresh failed: {SESSION_BETS.positions_error}"
+    SESSION_BETS.set_exchange_positions({}, details={})
+    return "positions refreshed: 0 open (YES net)"
 
 
 def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
@@ -1866,7 +1914,7 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
         items.append(
             {
                 "ticker": ticker,
-                "title": title_by.get(ticker, ""),
+                "title": title_by.get(ticker, "") or str(detail.get("title") or ""),
                 "qty": qty,
                 "side": side,
                 "source": "exchange",
@@ -5495,6 +5543,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             f"IOC limit with --brute-force instead of {BRUTE_FORCE_CENTS}c. "
             "Cents or dollars: 95 or 0.95. Implies --brute-force."
+        ),
+    )
+    p.add_argument(
+        "--limit-ceiling",
+        type=parse_brute_price,
+        default=None,
+        help=(
+            f"Cap BUY limit at this price (default {BRUTE_FORCE_CENTS}c). "
+            "Ask+slip cannot exceed it. 97 or 0.97."
         ),
     )
     p.add_argument(

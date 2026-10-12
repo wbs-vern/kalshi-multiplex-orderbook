@@ -250,6 +250,8 @@ def order_payload(
         "tif": tif,
         "intent": intent,
         "manualOrderIndicator": "MANUAL_ORDER_INDICATOR_MANUAL",
+        "synchronousExecution": True,
+        "maxBlockTime": "5",
     }
 
 
@@ -279,18 +281,46 @@ def _order_blob(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _qty(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def format_poly_fill(raw: Any, want_qty: int) -> str:
     order = _order_blob(raw)
-    if not order:
-        return " filled=?"
-    state = str(order.get("state") or "").replace("ORDER_STATE_", "").lower()
-    try:
-        filled = float(order.get("cumQuantity"))
-    except (TypeError, ValueError):
-        filled = None
-    try:
-        qty = float(order.get("quantity"))
-    except (TypeError, ValueError):
+    filled = _qty(order.get("cumQuantity") if order else None)
+    if filled is None and order:
+        filled = _qty(order.get("filledQuantity") or order.get("filled"))
+    state = str((order or {}).get("state") or "").replace("ORDER_STATE_", "").lower()
+    execs = raw.get("executions") if isinstance(raw, dict) else None
+    if isinstance(execs, list):
+        total = 0.0
+        saw_fill = False
+        for ex in execs:
+            if not isinstance(ex, dict):
+                continue
+            typ = str(ex.get("type") or "")
+            nested = ex.get("order") if isinstance(ex.get("order"), dict) else {}
+            if nested:
+                if not state:
+                    state = str(nested.get("state") or "").replace("ORDER_STATE_", "").lower()
+                if filled is None:
+                    filled = _qty(nested.get("cumQuantity"))
+            if "FILL" in typ.upper():
+                sh = _qty(ex.get("lastShares"))
+                if sh is not None:
+                    total += sh
+                    saw_fill = True
+                if "PARTIAL" not in typ.upper():
+                    state = state or "filled"
+            elif "CANCEL" in typ.upper():
+                state = state or "canceled"
+        if filled is None and saw_fill:
+            filled = total
+    qty = _qty((order or {}).get("quantity"))
+    if qty is None:
         qty = float(want_qty)
 
     def fmt(n: float) -> str:
@@ -333,6 +363,81 @@ def get_order(
         if i < retries:
             time.sleep(0.35)
     return last
+
+
+POSITIONS_PATH = "/v1/portfolio/positions"
+
+
+def get_portfolio_positions(
+    auth: ResolvedPolymarketAuth,
+    *,
+    market: str | None = None,
+    limit: int = 100,
+    cursor: str = "",
+    host: str = POLYMARKET_API_HOST,
+) -> Any:
+    """GET /v1/portfolio/positions. Optional market slug filter."""
+    qs: list[str] = [f"limit={max(1, int(limit))}"]
+    if market:
+        qs.append("market=" + urllib.parse.quote(str(market), safe=""))
+    if cursor:
+        qs.append("cursor=" + urllib.parse.quote(str(cursor), safe=""))
+    path = POSITIONS_PATH + "?" + "&".join(qs)
+    return signed_json_request(auth, method="GET", path=path, host=host)
+
+
+def parse_poly_positions(raw: Any) -> dict[str, dict[str, Any]]:
+    """Map SLUG -> {net, title} from GET /v1/portfolio/positions."""
+    blob = raw if isinstance(raw, dict) else {}
+    positions = blob.get("positions")
+    pairs: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(positions, dict):
+        for slug, pos in positions.items():
+            if isinstance(pos, dict):
+                pairs.append((str(slug), pos))
+    elif isinstance(positions, list):
+        for pos in positions:
+            if not isinstance(pos, dict):
+                continue
+            meta = pos.get("marketMetadata") if isinstance(pos.get("marketMetadata"), dict) else {}
+            slug = str(meta.get("slug") or pos.get("marketSlug") or pos.get("symbol") or "")
+            if slug:
+                pairs.append((slug, pos))
+    out: dict[str, dict[str, Any]] = {}
+    for slug, pos in pairs:
+        net = _qty(pos.get("netPositionDecimal"))
+        if net is None:
+            net = _qty(pos.get("netPosition"))
+        if net is None or int(round(net)) == 0:
+            continue
+        meta = pos.get("marketMetadata") if isinstance(pos.get("marketMetadata"), dict) else {}
+        title = str(meta.get("title") or pos.get("title") or "")
+        out[slug.upper()] = {
+            "net": int(round(net)),
+            "title": title,
+            "source": "polymarket",
+        }
+    return out
+
+
+def list_poly_positions(
+    auth: ResolvedPolymarketAuth,
+    *,
+    host: str = POLYMARKET_API_HOST,
+) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    cursor = ""
+    for _ in range(10):
+        raw = get_portfolio_positions(auth, limit=100, cursor=cursor, host=host)
+        out.update(parse_poly_positions(raw))
+        if not isinstance(raw, dict):
+            break
+        if raw.get("eof") or not raw.get("nextCursor"):
+            break
+        cursor = str(raw.get("nextCursor") or "")
+        if not cursor:
+            break
+    return out
 
 
 def get_account_balances(

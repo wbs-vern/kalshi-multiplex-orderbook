@@ -547,21 +547,55 @@ class TestPolymarketVenue(unittest.TestCase):
         self.assertIn("filled=0/1", live.note)
         self.assertIn("canceled", live.note)
 
-        def _no_post(*_args, **kwargs):
-            raise AssertionError("create_order should not run without an ask")
-
+        posted.clear()
         with patch(
-            "sports_engine.venues.polymarket_auth.create_order", side_effect=_no_post
+            "sports_engine.venues.polymarket_auth.create_order", side_effect=_capture
+        ), patch(
+            "sports_engine.venues.polymarket_client.best_contract_ask",
+            return_value=0.98,
+        ), patch(
+            "sports_engine.venues.polymarket_auth.get_order",
+            return_value={
+                "order": {
+                    "id": "ord-ask",
+                    "cumQuantity": 1,
+                    "quantity": 1,
+                    "state": "ORDER_STATE_FILLED",
+                }
+            },
+        ):
+            capped = venue.submit(
+                hit_intent, resolved, quantity=1, live=True, context=ctx
+            )
+        self.assertEqual(posted.get("price"), 0.97)
+        self.assertIn("ask=0.98", capped.note)
+        self.assertIn("limit=0.97", capped.note)
+        self.assertNotIn("brute-force", capped.note)
+
+        posted.clear()
+        with patch(
+            "sports_engine.venues.polymarket_auth.create_order", side_effect=_capture
         ), patch(
             "sports_engine.venues.polymarket_client.best_contract_ask",
             return_value=None,
+        ), patch(
+            "sports_engine.venues.polymarket_auth.get_order",
+            return_value={
+                "order": {
+                    "id": "ord-ask",
+                    "cumQuantity": 0,
+                    "quantity": 1,
+                    "state": "ORDER_STATE_CANCELED",
+                }
+            },
         ):
-            blocked = venue.submit(
+            no_book = venue.submit(
                 hit_intent, resolved, quantity=1, live=True, context=ctx
             )
-        self.assertEqual(blocked.status, "failed")
-        self.assertIn("no YES ask", blocked.note)
-        self.assertIn("brute-force", blocked.note)
+        self.assertEqual(posted.get("price"), 0.97)
+        self.assertEqual(no_book.status, "submitted")
+        self.assertIn("limit=0.97", no_book.note)
+        self.assertNotIn("brute-force", no_book.note)
 
     def test_all_backend_fans_out_without_failing(self) -> None:
         self.assertEqual(parse_backend_names("all"), ("kalshi", "polymarket"))
