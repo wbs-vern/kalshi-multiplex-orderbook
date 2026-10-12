@@ -135,7 +135,15 @@ from sports_engine.market_cache import (
     load_market_cache,
     save_market_cache,
 )
-from sports_engine.play_protocol import parse_play_query, tab_complete_player
+from sports_engine.play_protocol import (
+    KIND_FG,
+    KIND_SAF,
+    KIND_TD,
+    PlayQuery,
+    RESERVED,
+    parse_play_query,
+    tab_complete_player,
+)
 
 PROD_REST_HOST = "https://api.elections.kalshi.com/trade-api/v2"
 PROD_WS_URL = "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
@@ -3244,6 +3252,39 @@ def _team_play_mode(state: BrowserState) -> bool:
     return False
 
 
+def _team_before_kind(q: PlayQuery) -> bool:
+    """`b fg` / `buf fg` is team-first; `/ fg m` is kind-first (NFL FG ladder)."""
+    kind = str(q.kind or "")
+    if kind == "fg":
+        keys = KIND_FG
+    elif kind == "td":
+        keys = KIND_TD
+    elif kind == "saf":
+        keys = KIND_SAF
+    else:
+        return False
+    toks = str(q.raw or "").lower().split()
+    kind_at = next((i for i, tok in enumerate(toks) if tok in keys), None)
+    if kind_at is None:
+        return False
+    return any(tok not in RESERVED for tok in toks[:kind_at])
+
+
+def _use_team_play(state: BrowserState, q: PlayQuery) -> bool:
+    if _team_play_mode(state):
+        return True
+    if not _nfl_mode(state) or not bool(getattr(state, "script_mode", False)):
+        return False
+    if bool(getattr(state, "pp_mode", False)) or q.kind not in {"fg", "td", "saf"}:
+        return False
+    if not q.name_tokens or state.session is None:
+        return False
+    st = state.session.state()
+    if not resolve_game_team(q.name_tokens[0], st.away, st.home):
+        return False
+    return _team_before_kind(q)
+
+
 def prompt_marker(state: BrowserState) -> str:
     if bool(getattr(state, "pp_mode", False)):
         who = str(getattr(state, "committed_player", "") or "").strip().lower()
@@ -3709,7 +3750,7 @@ def handle_filter_enter(state: BrowserState) -> None:
         )
     ):
         state.pp_mode = False
-    if q.kind == "td" and _team_play_mode(state) and state.session is not None:
+    if q.kind == "td" and _use_team_play(state, q) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"td which team? {st.away.lower()} / {st.home.lower()}"
@@ -3760,7 +3801,7 @@ def handle_filter_enter(state: BrowserState) -> None:
         state.message = msg
         _log_script_draft(state)
         return
-    if q.kind == "fg" and _team_play_mode(state) and state.session is not None:
+    if q.kind == "fg" and _use_team_play(state, q) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"fg which team? {st.away.lower()} / {st.home.lower()}"

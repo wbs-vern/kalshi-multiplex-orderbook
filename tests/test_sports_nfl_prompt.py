@@ -12,6 +12,7 @@ from kalshi_sports_trader import (
     handle_prompt_line,
     make_headless_state,
     prompt_marker,
+    run_key_script,
 )
 from tests.test_sports_play_protocol import fixture as player_fixture
 
@@ -100,6 +101,34 @@ class TestNflPrompt(unittest.TestCase):
         self.assertNotIn("KXNFLGAME-26SEP27KCMIA-KC", blob)
         handle_prompt_line(state, "")
         self.assertEqual(state.session.state().away_score, 6)
+
+    def test_script_b_fg_matches_prompt_not_ladder(self) -> None:
+        state = make_headless_state(
+            seed_series="KXNFLGAME",
+            game_code="26SEP27KCMIA",
+            rows=team_fixture(),
+            args=args(),
+        )
+        report = run_key_script(state, "/ k fg Enter")
+        self.assertIn("1QTOTAL", report.get("message") or "")
+        self.assertNotIn("KXNFLFG", report.get("message") or "")
+        self.assertNotIn("no FG ladder", report.get("message") or "")
+        drafts = [e for e in report["log"] if e["event"] == "draft"]
+        armed = {
+            b["ticker"] for e in drafts for b in e.get("armed") or []
+        }
+        self.assertTrue(any("1QTOTAL" in t for t in armed), armed)
+        self.assertFalse(any("KXNFLFG" in t for t in armed), armed)
+        ladder = run_key_script(
+            make_headless_state(
+                seed_series="KXNFLGAME",
+                game_code="26SEP27KCMIA",
+                rows=team_fixture(),
+                args=args(),
+            ),
+            "/ fg k Enter",
+        )
+        self.assertIn("KXNFLFG", ladder.get("message") or "")
 
     def test_qend_arms(self) -> None:
         state = self._state()
