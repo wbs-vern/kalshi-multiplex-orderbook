@@ -641,23 +641,40 @@ def team_abbrev_from_row(
     game_code: str,
     teams: Sequence[str] | None = None,
 ) -> str | None:
+    ticker = str(getattr(row, "ticker", "") or "")
+    slug = ticker.lower()
+    slug_team = re.search(
+        r"-(?:tt1h|tt2h|tt|winner)-([a-z0-9]+)(?:-|$)",
+        slug,
+    )
+    if slug_team:
+        return _canon_poly_team(slug_team.group(1))
     raw = getattr(row, "raw", None)
+    long_abbr = short_abbr = first_abbr = None
     if isinstance(raw, dict):
         for side in raw.get("marketSides") or []:
             if not isinstance(side, dict):
                 continue
             team = side.get("team")
-            if isinstance(team, dict):
-                abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
-                if abbr:
-                    return _canon_poly_team(abbr)
-    ticker = str(getattr(row, "ticker", "") or "")
-    slug_team = re.search(
-        r"-(?:tt1h|tt2h|tt|winner)-([a-z0-9]+)(?:-|$)",
-        ticker.lower(),
-    )
-    if slug_team:
-        return _canon_poly_team(slug_team.group(1))
+            if not isinstance(team, dict):
+                continue
+            abbr = str(team.get("displayAbbreviation") or team.get("abbreviation") or "").upper()
+            if not abbr:
+                continue
+            if first_abbr is None:
+                first_abbr = abbr
+            if side.get("long") is True:
+                long_abbr = abbr
+            elif side.get("long") is False:
+                short_abbr = abbr
+    series = str(getattr(row, "series_ticker", "") or "").upper()
+    spreadish = "SPREAD" in series or "-pos-" in slug or "-neg-" in slug
+    if spreadish and short_abbr:
+        return _canon_poly_team(short_abbr)
+    if first_abbr and not spreadish:
+        return _canon_poly_team(first_abbr)
+    if spreadish and short_abbr is None and first_abbr:
+        return _canon_poly_team(first_abbr)
     suffix = ticker_parts(ticker)[2]
     codes = game_team_codes(game_code, teams)
     hits = [code for code in codes if suffix.startswith(code)]

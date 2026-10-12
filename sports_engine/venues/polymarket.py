@@ -373,6 +373,63 @@ def _team_from_text(text: str, aliases: dict[str, tuple[str, ...]]) -> str | Non
     return hits[0] if len(hits) == 1 else None
 
 
+def _slug_team_total_period(slug: str) -> tuple[bool, int | None]:
+    """True if slug names a team-total book. tt1h/tt2h vs full-game tt."""
+    text = str(slug or "").lower()
+    if "-tt1h-" in text:
+        return True, 1
+    if "-tt2h-" in text:
+        return True, 2
+    if re.search(r"(?:^|-)tt-[a-z0-9]", text) and "-tt1h-" not in text and "-tt2h-" not in text:
+        return True, None
+    return False, None
+
+
+_SPREAD_KINDS = {
+    KIND_PERIOD_SPREAD,
+    KIND_QUARTER_SPREAD,
+    KIND_HALF_SPREAD,
+    KIND_GAME_SPREAD,
+}
+_FULL_GAME_SPORTS_TYPES = {
+    "football_team_full_game_total",
+    "football_team_points_full_game_total",
+    "football_team_full_game_winner",
+    "football_team_full_game_spread",
+    "hockey_team_full_game_winner",
+    "hockey_team_full_game_spread",
+    "hockey_team_full_game_total",
+    "hockey_team_total_goals",
+}
+
+
+def _apply_poly_overrides(
+    *,
+    kind: str,
+    period: int | None,
+    team: str | None,
+    floor: float | None,
+    slug: str,
+    sports_type: str,
+    short_team: str | None,
+    mapped_period: int | None | str = "",
+) -> tuple[str, int | None, str | None, float | None]:
+    named, slug_period = _slug_team_total_period(slug)
+    if named:
+        kind = KIND_TEAM_TOTAL
+        period = slug_period
+    elif sports_type in _FULL_GAME_SPORTS_TYPES and (
+        mapped_period is None or mapped_period == ""
+    ):
+        period = None
+    if kind in _SPREAD_KINDS:
+        if floor is not None:
+            floor = abs(float(floor))
+        if short_team:
+            team = short_team
+    return kind, period, team, floor
+
+
 def classify_polymarket_market(
     raw: dict[str, Any],
     *,
@@ -396,10 +453,21 @@ def classify_polymarket_market(
     kind = ""
     floor = line
     mapped = HOCKEY_TYPE_MAP.get(sports_type) or FOOTBALL_TYPE_MAP.get(sports_type)
+    mapped_period: int | None | str = ""
     if mapped:
         kind, mapped_period = mapped
         if mapped_period is not None:
             period = mapped_period
+        kind, period, team, floor = _apply_poly_overrides(
+            kind=kind,
+            period=period,
+            team=team,
+            floor=floor,
+            slug=slug,
+            sports_type=sports_type,
+            short_team=short_team,
+            mapped_period=mapped_period,
+        )
         return PolymarketMarket(
             slug=slug,
             question=question,
@@ -418,11 +486,20 @@ def classify_polymarket_market(
             short_label=short_label,
         )
     if sports_type.startswith(("football_", "hockey_")):
+        kind, period, team, floor = _apply_poly_overrides(
+            kind=kind,
+            period=period,
+            team=team,
+            floor=floor,
+            slug=slug,
+            sports_type=sports_type,
+            short_team=short_team,
+        )
         return PolymarketMarket(
             slug=slug,
             question=question,
             sport=sport,
-            kind="",
+            kind=kind,
             period=period,
             team=team,
             floor=floor,
@@ -470,6 +547,15 @@ def classify_polymarket_market(
             kind = KIND_PERIOD_WINNER if sport == "nhl" else KIND_QUARTER_WINNER
         else:
             kind = KIND_GAME_WINNER
+    kind, period, team, floor = _apply_poly_overrides(
+        kind=kind,
+        period=period,
+        team=team,
+        floor=floor,
+        slug=slug,
+        sports_type=sports_type,
+        short_team=short_team,
+    )
     return PolymarketMarket(
         slug=slug,
         question=question,
@@ -556,8 +642,13 @@ def series_for_market(market: PolymarketMarket) -> str:
         if kind == KIND_GAME_TOTAL:
             return NCAAF_GAME_TOTAL_SERIES if college else NFL_GAME_TOTAL_SERIES
         if kind == KIND_TEAM_TOTAL:
-            half = (NCAAF_H_TEAM_TOTAL_SERIES if college else NFL_H_TEAM_TOTAL_SERIES).get(period or 0, "")
-            if half:
+            named, slug_period = _slug_team_total_period(market.slug)
+            if named:
+                period = slug_period
+            half = (NCAAF_H_TEAM_TOTAL_SERIES if college else NFL_H_TEAM_TOTAL_SERIES).get(
+                period or 0, ""
+            )
+            if half and period in {1, 2}:
                 return half
             return NCAAF_TEAM_TOTAL_SERIES if college else NFL_TEAM_TOTAL_SERIES
         if kind == KIND_OVERTIME:

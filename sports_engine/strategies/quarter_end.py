@@ -85,13 +85,23 @@ def _settle_period(
         )
 
     if winner_series:
+        has_tie = False
         for row in rows:
             if row_series(row) != winner_series:
                 continue
             mid = market_id(row)
             suffix = mid.rsplit("-", 1)[-1]
             team = team_abbrev_from_row(row, game_state.game_code)
-            if suffix == "TIE" or (team is None and "TIE" in suffix):
+            if suffix == "TIE" or (team is None and "TIE" in suffix) or str(team or "").upper() == "TIE":
+                has_tie = True
+                break
+        for row in rows:
+            if row_series(row) != winner_series:
+                continue
+            mid = market_id(row)
+            suffix = mid.rsplit("-", 1)[-1]
+            team = team_abbrev_from_row(row, game_state.game_code)
+            if suffix == "TIE" or (team is None and "TIE" in suffix) or str(team or "").upper() == "TIE":
                 add(
                     row,
                     BetSide.YES if winner is None else BetSide.NO,
@@ -100,6 +110,9 @@ def _settle_period(
             elif team == winner:
                 add(row, BetSide.YES, f"YES — {team} wins {label}")
             elif team in {away, home}:
+                if winner is None and not has_tie:
+                    # 2-way moneyline: a tie may void or settle $0.50, not a full NO payout.
+                    continue
                 add(row, BetSide.NO, f"NO — {team} wins {label}")
 
     if spread_series:
@@ -110,6 +123,7 @@ def _settle_period(
             floor = row_floor(row)
             if team is None or floor is None:
                 continue
+            floor = abs(float(floor))
             if winner is not None and team == winner and margin > floor:
                 add(row, BetSide.YES, f"YES — {team} {label} by {floor}+")
             else:

@@ -3479,25 +3479,42 @@ def confirm_td_draft(state: BrowserState) -> None:
             pass
     state.draft = None
     ready_n = len(armed)
+    live = bool(getattr(state.args, "live", False))
+    sent_n = len(submitted) + poly_submitted
     state.confirm_report = {
         "ready": ready_n,
-        "submitted": len(submitted),
+        "submitted": sent_n,
+        "kalshi_submitted": len(submitted),
         "skipped": len(skipped),
         "failed": len(failed),
+        "live": live,
     }
     extra = f" · missed {len(missed)}" if missed else ""
-    poly_bit = ""
+    bits: list[str] = []
+    if want_kalshi:
+        mode = "LIVE" if live else "DRY-RUN"
+        bits.append(f"KALSHI {mode} {len(submitted)}/{ready_n}")
     if want_poly:
         state.confirm_report["polymarket_submitted"] = poly_submitted
         state.confirm_report["polymarket_skipped"] = poly_skipped
-        poly_mode = "LIVE" if live else "dry-run"
-        poly_bit = (
-            f" · POLYMARKET SUBMITTED {poly_submitted} SKIPPED {poly_skipped} ({poly_mode})"
-        )
-    state.message = (
-        f"SUBMITTED {len(submitted)} · SKIPPED {len(skipped)} · FAILED {len(failed)}"
-        f" · sent {len(submitted)}/{ready_n}{extra}{poly_bit} · {recorded}"
-    )
+        if live:
+            bits.append(
+                f"POLYMARKET LIVE submitted {poly_submitted}/{ready_n}"
+                + (f" skipped {poly_skipped}" if poly_skipped else "")
+            )
+        else:
+            bits.append(
+                f"POLYMARKET DRY-RUN simulated {poly_submitted}/{ready_n}"
+                + (f" skipped {poly_skipped}" if poly_skipped else "")
+                + " (not live)"
+            )
+    if len(skipped):
+        bits.append(f"SKIPPED {len(skipped)}")
+    if len(failed):
+        bits.append(f"FAILED {len(failed)}")
+    bits.append(f"sent {sent_n}/{ready_n}{extra}")
+    state.message = f"{' · '.join(bits)} · {recorded}"
+
     state.filter_text = ""
     state.committed_player = ""
     state.cursor = 0
@@ -4815,8 +4832,20 @@ def format_order_lines(state: BrowserState) -> list[str]:
             lines.append(paint(state.args, "muted", "no resting orders · no positions"))
         return lines
     if not items:
-        return [paint(state.args, "muted", "no orders")]
-    lines = [paint(state.args, "header", f"ORDERS {len(items)}")]
+        return [
+            paint(
+                state.args,
+                "muted",
+                "no session-dry sends (live o is exchange positions, not this log)",
+            )
+        ]
+    lines = [
+        paint(
+            state.args,
+            "header",
+            f"ORDERS {len(items)} session-dry (simulated; not live exchange)",
+        )
+    ]
     for it in items:
         lines.append(
             paint(
@@ -4980,9 +5009,10 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             else list(state.order_echo)
         )
         report = state.confirm_report or {}
-        if report:
+        if report and not bool(getattr(state.args, "_echo_orders", False)):
             lines.append(
-                f"SUBMITTED {int(report.get('submitted') or 0)} "
+                f"armed {int(report.get('ready') or 0)} "
+                f"sent {int(report.get('submitted') or 0)} "
                 f"SKIPPED {int(report.get('skipped') or 0)} "
                 f"FAILED {int(report.get('failed') or 0)}"
             )
