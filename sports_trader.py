@@ -3637,24 +3637,6 @@ def handle_filter_enter(state: BrowserState) -> None:
         and not q.name_tokens
         and state.session is not None
     ):
-        if q.extra in {"nopat", "no2pt"}:
-            if not state.session.pending_extra_team:
-                state.message = "no TD waiting for PAT/2PT"
-                return
-            pending_before = state.session.pending_extra_team
-            before_n = len(state.session.store.events())
-            state.message = apply_extra_miss(state.session, q.extra)
-            state.session.record_play(
-                kind="miss",
-                label=state.message,
-                n_events=len(state.session.store.events()) - before_n,
-                sent=[],
-                pending_extra_before=pending_before,
-            )
-            state.filter_text = ""
-            state.cursor = 0
-            leave_filter_mode(state)
-            return
         if not state.session.pending_extra_team:
             state.message = "no TD waiting for PAT/2PT"
             return
@@ -3731,6 +3713,9 @@ def handle_filter_enter(state: BrowserState) -> None:
         draft, _cands, msg = arm_qend_draft(
             state.session, state.rows, quantity=_play_quantity(state)
         )
+        if draft is None:
+            state.message = msg
+            return
         state.draft = draft
         state.filter_text = "qend "
         state.message = msg
@@ -4595,7 +4580,8 @@ NFL prompt  (no market list, no /)
   pp            drop into pp> ; Tab Last,First (All then J vs D), then td re
   pp watson td re
   pat / 2pt     extra point after a sent TD
-  qend          end this quarter (Q2 also 1H)
+  nopat / no2pt missed PAT or failed 2PT (0 pts, clears extra)
+  qend          end this quarter (Q2 also 1H; blocked while extra pending)
   o             orders
   rb            undo last play, then y/n to sell those legs
   empty Enter   send the armed bundle

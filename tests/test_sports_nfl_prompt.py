@@ -139,6 +139,60 @@ class TestNflPrompt(unittest.TestCase):
         self.assertTrue(any(line.startswith("READY ") for line in armed))
         self.assertIn("KXNFL1Q", blob)
 
+    def test_nopat_after_td_clears_extra_and_unblocks_qend(self) -> None:
+        state = self._state()
+        handle_prompt_line(state, "k fg")
+        handle_prompt_line(state, "")
+        handle_prompt_line(state, "m fg")
+        handle_prompt_line(state, "")
+        self.assertEqual(state.session.state().away_score, 3)
+        self.assertEqual(state.session.state().home_score, 3)
+        handle_prompt_line(state, "qend")
+        handle_prompt_line(state, "")
+        self.assertEqual(state.session.state().quarter, 2)
+        handle_prompt_line(state, "m td")
+        handle_prompt_line(state, "")
+        self.assertEqual(state.session.state().home_score, 9)
+        self.assertEqual(state.session.state().game_tds, 1)
+        self.assertEqual(state.session.pending_extra_team, "MIA")
+        blocked = "\n".join(handle_prompt_line(state, "qend"))
+        self.assertIn("extra MIA pending", blocked)
+        self.assertIn("nopat", blocked)
+        self.assertIn("no2pt", blocked)
+        self.assertIsNone(state.draft)
+        miss = "\n".join(handle_prompt_line(state, "nopat"))
+        self.assertIn("missed PAT", miss)
+        self.assertEqual(state.session.state().home_score, 9)
+        self.assertEqual(state.session.state().game_tds, 1)
+        self.assertIsNone(state.session.pending_extra_team)
+        armed = handle_prompt_line(state, "qend")
+        self.assertTrue(any(line.startswith("READY ") for line in armed))
+
+    def test_no2pt_keeps_score_and_rejects_without_pending(self) -> None:
+        state = self._state()
+        none = "\n".join(handle_prompt_line(state, "no2pt"))
+        self.assertIn("no TD waiting", none)
+        handle_prompt_line(state, "m td")
+        handle_prompt_line(state, "")
+        self.assertEqual(state.session.pending_extra_team, "MIA")
+        miss = "\n".join(handle_prompt_line(state, "no2pt"))
+        self.assertIn("failed 2PT", miss)
+        self.assertEqual(state.session.state().home_score, 6)
+        self.assertIsNone(state.session.pending_extra_team)
+
+    def test_script_nopat_after_td(self) -> None:
+        state = make_headless_state(
+            seed_series="KXNFLGAME",
+            game_code="26SEP27KCMIA",
+            rows=team_fixture(),
+            args=args(),
+        )
+        report = run_key_script(state, "/ m td Enter Enter / nopat Enter")
+        self.assertEqual(report["state"]["home_score"], 6)
+        self.assertEqual(report["state"]["game_tds"], 1)
+        self.assertIsNone(state.session.pending_extra_team)
+        self.assertIn("missed PAT", report.get("message") or "")
+
     def test_pp_then_player_td_re(self) -> None:
         state = self._state(rows=player_fixture(), game="26SEP17DETBUF")
         opened = handle_prompt_line(state, "pp")

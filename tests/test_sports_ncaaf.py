@@ -255,6 +255,22 @@ class TestNcaafTd(unittest.TestCase):
         self.assertEqual(session.state().home_score, 6)
         self.assertIsNone(session.pending_extra_team)
 
+    def test_qend_blocked_until_nopat(self) -> None:
+        rows = fixture()
+        session = make_browse_session("26SEP26MISSFLA", rows)
+        td, _, _ = arm_ncaaf_td_draft(session, rows, parse_play_query("f td"))
+        assert td is not None
+        apply_td_draft(session, td)
+        draft, cands, msg = arm_qend_draft(session, rows)
+        self.assertIsNone(draft)
+        self.assertEqual(cands, [])
+        self.assertIn("nopat", msg)
+        self.assertIn("no2pt", msg)
+        apply_extra_miss(session, "no2pt")
+        self.assertEqual(session.state().home_score, 6)
+        qend, _, _ = arm_qend_draft(session, rows)
+        self.assertIsNotNone(qend)
+
     def test_script_pat_after_td(self) -> None:
         state = make_headless_state(
             seed_series="KXNCAAFGAME",
