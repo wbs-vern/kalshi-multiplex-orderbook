@@ -237,6 +237,10 @@ def nhl_from_seed(seed: str, rows: Sequence[Any] | None = None) -> bool:
     return sport_from_seed(seed, rows) == "nhl"
 
 
+def is_nfl_rows(rows: Sequence[Any]) -> bool:
+    return any(str(row_series(row)).startswith("KXNFL") for row in rows)
+
+
 def teams_from_rows(rows: Sequence[Any], game_code: str) -> tuple[str, str]:
     away, home = teams_from_game_code(game_code)
     if away != "AWAY" and home != "HOME":
@@ -278,6 +282,41 @@ def player_title_name(row: Any) -> str:
     return head
 
 
+# Ja'Marr Chase Jr. / Tee Higgins II — not last names.
+_NAME_SUFFIXES = frozenset({"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"})
+
+
+def _bare_name_token(tok: str) -> str:
+    return str(tok or "").lower().rstrip(".")
+
+
+def _name_tokens_no_suffix(name: str) -> list[str]:
+    return [
+        p
+        for p in str(name or "").split()
+        if _bare_name_token(p) not in _NAME_SUFFIXES
+    ]
+
+
+def player_last_name(name: str) -> str:
+    parts = _name_tokens_no_suffix(name)
+    if parts:
+        return parts[-1]
+    bits = str(name or "").split()
+    return bits[-1] if bits else ""
+
+
+def player_sort_name(name: str) -> str:
+    """Ja'Marr Chase Jr. → Chase,Ja'Marr. Always last,first."""
+    parts = _name_tokens_no_suffix(name)
+    if not parts:
+        return ""
+    last = parts[-1]
+    if len(parts) == 1:
+        return last
+    return f"{last},{parts[0]}"
+
+
 def player_last_names(rows: Sequence[Any]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -288,11 +327,32 @@ def player_last_names(rows: Sequence[Any]) -> list[str]:
         name = player_title_name(row)
         if not name:
             continue
-        last = name.split()[-1]
+        last = player_last_name(name)
+        if not last:
+            continue
         key = last.lower()
+        if _bare_name_token(last) in _NAME_SUFFIXES:
+            continue
         if key not in seen:
             seen.add(key)
             out.append(last)
+    return sorted(out, key=str.lower)
+
+
+def player_sort_names(rows: Sequence[Any]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for row in rows:
+        series = row_series(row)
+        if series not in {"KXNFLFIRSTTD", "KXNFLTD", "KXNFLPASSTDS"}:
+            continue
+        label = player_sort_name(player_title_name(row))
+        if not label:
+            continue
+        key = label.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(label)
     return sorted(out, key=str.lower)
 
 
@@ -344,15 +404,32 @@ def floor_equals(row: Any, expected: float) -> bool:
 
 
 def _name_match(row: Any, name_tokens: Sequence[str]) -> bool:
-    name = player_title_name(row).lower().split()
+    name = [p.lower() for p in _name_tokens_no_suffix(player_title_name(row))]
     if not name or not name_tokens:
+        return False
+    blob = " ".join(str(t) for t in name_tokens)
+    if "," in blob:
+        last, _, first = blob.partition(",")
+        last_q = last.strip().lower().rstrip(".")
+        first_q = first.strip().lower().rstrip(".")
+        if not last_q:
+            return False
+        last_n = name[-1]
+        if not (last_n == last_q or (len(last_q) >= 2 and last_n.startswith(last_q))):
+            return False
+        if not first_q:
+            return True
+        first_n = name[0]
+        return first_n == first_q or first_n.startswith(first_q)
+    queries = [q for q in name_tokens if _bare_name_token(q) not in _NAME_SUFFIXES]
+    if not queries:
         return False
 
     def ok(q: str) -> bool:
         ql = q.lower()
         return any(n == ql or (len(ql) >= 2 and n.startswith(ql)) for n in name)
 
-    return all(ok(q) for q in name_tokens)
+    return all(ok(q) for q in queries)
 
 
 def unique_player_rows(rows: Sequence[Any], name_tokens: Sequence[str]) -> tuple[list[Any], str]:
@@ -455,6 +532,10 @@ def tab_complete_team(text: str, teams: Sequence[str]) -> tuple[str, list[str]]:
 
 def ncaaf_first_td_rows(rows: Sequence[Any]) -> list[Any]:
     return [row for row in rows if row_series(row) == "KXNCAAFFIRSTTDTEAM"]
+
+
+def nfl_first_td_rows(rows: Sequence[Any]) -> list[Any]:
+    return [row for row in rows if row_series(row) == "KXNFLFIRSTTDTEAM"]
 
 
 def ncaaf_dst_td_row(rows: Sequence[Any]) -> Any | None:

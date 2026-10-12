@@ -12,7 +12,10 @@ from .catalog import (
     find_player_first_td,
     football_team,
     nhl_from_seed,
-    player_last_names,
+    sport_from_seed,
+    is_college_rows,
+    is_nhl_rows,
+    player_sort_names,
     resolve_game_team,
     team_abbrev_from_row,
     teams_from_rows,
@@ -182,7 +185,7 @@ def arm_ncaaf_td_draft(
         team=team,
         team_key=team.lower(),
         display=team,
-        college=True,
+        college=is_college_rows(rows),
     )
     bits = ["offense"]
     if use_intent == "receiving":
@@ -801,4 +804,4 @@ def parse_time_line(text: str, session: SportsSession) -> tuple[str, str] | None
 
 
 def catalog_player_names(rows: Sequence[Any]) -> list[str]:
-    return player_last_names(rows)
+    return player_sort_names(rows)

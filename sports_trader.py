@@ -60,11 +60,12 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
+from sports_engine.kalshi_batch import KalshiPending, run_kalshi_batch as _run_kalshi_batch
 from sports_engine.banner import load_banner
 from sports_engine.intents import infer_intent
 from sports_engine.models import BetSide
@@ -119,6 +120,9 @@ from sports_engine.catalog import (
     is_college_rows,
     nhl_from_seed,
     sport_from_seed,
+    is_nfl_rows,
+    is_nhl_rows,
+    player_sort_name,
     resolve_game_team,
     row_series,
     tab_complete_team,
@@ -1266,149 +1270,177 @@ def effective_count_yes(args: argparse.Namespace) -> int:
     return int(getattr(args, "count", 1) or 1)
 
 
+
+def prepare_kalshi_buy(
+    *,
+    args: argparse.Namespace,
+    row: "MarketRow",
+    quote: "QuoteSnap | None",
+    side: str,
+) -> KalshiPending:
+    """Build a BUY payload. No HTTP."""
+    side_u = str(side or "yes").strip().lower()
+    if side_u not in {"yes", "no"}:
+        side_u = "yes"
+    count = effective_count_yes(args)
+    title = row.title or row.yes_sub_title or ""
+    if count <= 0:
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary="", title=title,
+            count=count, limit_cents=None, v2=None, live=False,
+            error="ORDER ERROR: --count-yes must be positive",
+        )
+    brute = bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None
+    live = bool(getattr(args, "live", False))
+    ask = quote.yes_ask if quote is not None else None
+    if side_u == "no":
+        ask = quote.no_ask if quote is not None else None
+    slip = int(getattr(args, "slippage_cents", 1) or 0)
+    words = kalshi_bet_words(row, side_u)
+    if brute:
+        limit_cents = brute_limit_cents(args)
+    elif ask is None and not live:
+        summary = with_kalshi(
+            f"DRY-RUN BUY {side_u.upper()} {words} ({row.ticker}) (no ask yet)"
+        )
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary=summary, title=title,
+            count=count, limit_cents=None, v2=None, live=False,
+        )
+    elif ask is None:
+        bit = "YES" if side_u == "yes" else "NO"
+        extra = " (wait for book / ensure market is on-screen)" if side_u == "yes" else ""
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary="", title=title,
+            count=count, limit_cents=None, v2=None, live=False,
+            error=f"ORDER BLOCKED {words} ({row.ticker}): no {bit} ask yet{extra}",
+        )
+    else:
+        limit_cents = clamp_price_cents(int(ask) + slip)
+    if live or not brute:
+        try:
+            resolve_auth_settings(args, required=True)
+        except Exception as extra:  # noqa: BLE001
+            return KalshiPending(
+                ticker=row.ticker, side=side_u, summary="", title=title,
+                count=count, limit_cents=limit_cents, v2=None, live=False,
+                error=f"ORDER ERROR auth: {extra}",
+            )
+    tif = str(getattr(args, "time_in_force", "immediate_or_cancel"))
+    if side_u == "no":
+        legacy = make_buy_no_limit_payload(
+            ticker=row.ticker, count=count, no_limit_cents=limit_cents, time_in_force=tif,
+        )
+    else:
+        legacy = make_buy_yes_limit_payload(
+            ticker=row.ticker, count=count, yes_limit_cents=limit_cents, time_in_force=tif,
+        )
+    try:
+        v2 = make_event_order_v2_payload(legacy)
+    except Exception as extra:  # noqa: BLE001
+        return KalshiPending(
+            ticker=row.ticker, side=side_u, summary="", title=title,
+            count=count, limit_cents=limit_cents, v2=None, live=False,
+            error=f"ORDER ERROR payload: {extra}",
+        )
+    mode = "LIVE" if live else "DRY-RUN"
+    if brute:
+        summary = with_kalshi(
+            f"{mode} BUY {side_u.upper()} {words} ({row.ticker}) count={count} "
+            f"brute-force limit={fmt_cents(limit_cents)}"
+            + (f" tif={tif}" if side_u == "yes" else "")
+        )
+    else:
+        extra = f" slip=+{slip}c tif={tif}" if side_u == "yes" else ""
+        summary = with_kalshi(
+            f"{mode} BUY {side_u.upper()} {words} ({row.ticker}) count={count} "
+            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}{extra}"
+        )
+    ORDER_LOG.record(
+        summary, kind="order_built", detail=f"payload_v2={json.dumps(v2, sort_keys=True)}",
+        ticker=row.ticker, mode=mode, live=live, ok=None if live else True,
+    )
+    return KalshiPending(
+        ticker=row.ticker, side=side_u, summary=summary, title=title,
+        count=count, limit_cents=limit_cents, v2=v2, live=live,
+    )
+
+
+def _finish_kalshi_live(item: KalshiPending, info: dict[str, Any] | None, err: BaseException | None) -> tuple[bool, str]:
+    if err is not None:
+        fail = f"ORDER FAIL {item.ticker}: {err}"
+        ORDER_LOG.record(fail, kind="order_error", detail=str(err), ticker=item.ticker, mode="LIVE", live=True, ok=False)
+        return False, fail
+    info = info or {}
+    http_status = info.get("http_status")
+    resp = info.get("response")
+    resp_s = json.dumps(resp, default=str)[:800]
+    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
+    fill = _fill_text(info, item.count)
+    if ok:
+        msg = with_kalshi(
+            f"LIVE SENT HTTP={http_status} BUY {item.side.upper()} {item.ticker} "
+            f"count={item.count} limit={fmt_cents(item.limit_cents)}{fill}"
+        )
+    else:
+        msg = with_kalshi(
+            f"LIVE REJECT BUY {item.side.upper()} {item.ticker} http={http_status}{fill}"
+        )
+    ORDER_LOG.record(
+        msg, kind="order_response", detail=f"http={http_status} body={resp_s}",
+        ticker=item.ticker, mode="LIVE", live=True, ok=ok,
+        http_status=http_status if isinstance(http_status, int) else None,
+    )
+    filled, _src = extract_filled_count_from_submit_info(info, item.count)
+    if ok and filled and filled > 0:
+        SESSION_BETS.record_buy(
+            ticker=item.ticker, title=item.title, count=int(filled),
+            limit_cents=item.limit_cents, live=True, dry_run=False, note=msg, side=item.side,
+        )
+    return ok, msg
+
+
+def run_kalshi_batch(
+    args: argparse.Namespace,
+    items: Sequence[KalshiPending],
+    *,
+    echo: Callable[[str], None] | None = None,
+) -> list[tuple[KalshiPending, bool, str]]:
+    echo_fn = echo or (lambda line: _echo_order(args, line))
+
+    def _record_dry(item: KalshiPending) -> None:
+        SESSION_BETS.record_buy(
+            ticker=item.ticker, title=item.title, count=item.count,
+            limit_cents=item.limit_cents, live=False, dry_run=True,
+            note=item.summary, side=item.side,
+        )
+
+    def _post(item: KalshiPending) -> dict[str, Any]:
+        return signed_json_request(
+            args, method="POST", path="/trade-api/v2/portfolio/events/orders",
+            body=item.v2, timeout=float(getattr(args, "order_submit_timeout", 10.0)),
+        )
+
+    if any(item.live and item.v2 and not item.error for item in items):
+        resolve_auth_settings(args, required=True)
+        if getattr(args, "_raw_rest_private_key", None) is None:
+            args._raw_rest_private_key = load_pem_private_key(args._auth_private_key_file)
+
+    return _run_kalshi_batch(
+        items, echo=echo_fn, post=_post, finish_live=_finish_kalshi_live, record_dry=_record_dry,
+    )
+
+
 def buy_yes_for_market(
     *,
     args: argparse.Namespace,
     row: "MarketRow",
     quote: "QuoteSnap | None",
 ) -> tuple[bool, str]:
-    """BUY YES for --count-yes contracts. Dry-run unless --live.
-
-    Prices from live YES ask + slippage (default 1c), IOC limit via V2 events API.
-    """
-    count = effective_count_yes(args)
-    if count <= 0:
-        return False, "ORDER ERROR: --count-yes must be positive"
-
-    brute = bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None
-    if args.live or not brute:
-        try:
-            resolve_auth_settings(args, required=True)
-        except Exception as extra:  # noqa: BLE001
-            return False, f"ORDER ERROR auth: {extra}"
-    ask = quote.yes_ask if quote is not None else None
-    slip = int(getattr(args, "slippage_cents", 1) or 0)
-    if brute:
-        limit_cents = brute_limit_cents(args)
-    else:
-        if ask is None:
-            return False, (
-                f"ORDER BLOCKED {kalshi_bet_words(row, 'yes')} ({row.ticker}): no YES ask yet "
-                f"(wait for book, or --brute-force for {brute_limit_cents(args)}¢ IOC)"
-            )
-        limit_cents = clamp_price_cents(int(ask) + slip)
-    legacy = make_buy_yes_limit_payload(
-        ticker=row.ticker,
-        count=count,
-        yes_limit_cents=limit_cents,
-        time_in_force=str(getattr(args, "time_in_force", "immediate_or_cancel")),
-    )
-    try:
-        v2 = make_event_order_v2_payload(legacy)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"ORDER ERROR payload: {exc}"
-
-    mode = "LIVE" if args.live else "DRY-RUN"
-    if brute:
-        words = kalshi_bet_words(row, "yes")
-        summary = with_kalshi(
-            f"{mode} BUY YES {words} ({row.ticker}) count={count} "
-            f"brute-force limit={fmt_cents(limit_cents)} tif={legacy['time_in_force']}"
-        )
-    else:
-        words = kalshi_bet_words(row, "yes")
-        summary = with_kalshi(
-            f"{mode} BUY YES {words} ({row.ticker}) count={count} "
-            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)} "
-            f"slip=+{slip}c tif={legacy['time_in_force']}"
-        )
-
-    # Memory-only during submit (no disk I/O, no stderr spam that breaks TUI).
-    detail = f"payload_v2={json.dumps(v2, sort_keys=True)}"
-    ORDER_LOG.record(
-        summary,
-        kind="order_built",
-        detail=detail,
-        ticker=row.ticker,
-        mode=mode,
-        live=bool(args.live),
-        ok=None if args.live else True,
-    )
-    _echo_order(args, f"ORDER SUBMITTING: {summary}")
-
-    if not args.live:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=count,
-            limit_cents=limit_cents,
-            live=False,
-            dry_run=True,
-            note=summary,
-        )
-        status = summary + " (not submitted; memory-log)"
-        _echo_order(args, f"ORDER STATUS: {status}")
-        return True, status
-
-    try:
-        info = signed_json_request(
-            args,
-            method="POST",
-            path="/trade-api/v2/portfolio/events/orders",
-            body=v2,
-            timeout=float(getattr(args, "order_submit_timeout", 10.0)),
-        )
-    except Exception as exc:  # noqa: BLE001
-        fail = f"ORDER FAIL {row.ticker}: {exc}"
-        ORDER_LOG.record(
-            fail,
-            kind="order_error",
-            detail=str(exc),
-            ticker=row.ticker,
-            mode=mode,
-            live=True,
-            ok=False,
-        )
-        _echo_order(args, f"ORDER STATUS: {fail}")
-        return False, fail
-
-    http_status = info.get("http_status")
-    resp = info.get("response")
-    resp_s = json.dumps(resp, default=str)[:800]
-    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
-    fill = _fill_text(info, count)
-    if ok:
-        msg = with_kalshi(
-            f"LIVE SENT HTTP={http_status} BUY YES {row.ticker} count={count} "
-            f"limit={fmt_cents(limit_cents)}{fill}"
-        )
-    else:
-        msg = with_kalshi(
-            f"LIVE REJECT BUY YES {row.ticker} http={http_status}{fill}"
-        )
-    ORDER_LOG.record(
-        msg,
-        kind="order_response",
-        detail=f"http={http_status} body={resp_s}",
-        ticker=row.ticker,
-        mode=mode,
-        live=True,
-        ok=ok,
-        http_status=http_status if isinstance(http_status, int) else None,
-    )
-    filled, _src = extract_filled_count_from_submit_info(info, count)
-    if ok and filled and filled > 0:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=int(filled),
-            limit_cents=limit_cents,
-            live=True,
-            dry_run=False,
-            note=msg,
-        )
-    _echo_order(args, f"ORDER STATUS: {msg}")
-    return ok, msg
+    """BUY YES for --count-yes contracts. Dry-run unless --live."""
+    item = prepare_kalshi_buy(args=args, row=row, quote=quote, side="yes")
+    _item, ok, status = run_kalshi_batch(args, [item])[0]
+    return ok, status
 
 
 def buy_no_for_market(
@@ -1418,109 +1450,9 @@ def buy_no_for_market(
     quote: "QuoteSnap | None",
 ) -> tuple[bool, str]:
     """BUY NO. Dry-run unless --live. Prices from NO ask + slippage."""
-    count = effective_count_yes(args)
-    if count <= 0:
-        return False, "ORDER ERROR: --count-yes must be positive"
-    brute = bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None
-    if args.live or not brute:
-        try:
-            resolve_auth_settings(args, required=True)
-        except Exception as extra:  # noqa: BLE001
-            return False, f"ORDER ERROR auth: {extra}"
-    ask = quote.no_ask if quote is not None else None
-    slip = int(getattr(args, "slippage_cents", 1) or 0)
-    if brute:
-        limit_cents = brute_limit_cents(args)
-    else:
-        if ask is None:
-            return False, (
-                f"ORDER BLOCKED {kalshi_bet_words(row, 'no')} ({row.ticker}): no NO ask yet "
-                f"(wait for book, or --brute-force for {brute_limit_cents(args)}¢ IOC)"
-            )
-        limit_cents = clamp_price_cents(int(ask) + slip)
-    legacy = make_buy_no_limit_payload(
-        ticker=row.ticker,
-        count=count,
-        no_limit_cents=limit_cents,
-        time_in_force=str(getattr(args, "time_in_force", "immediate_or_cancel")),
-    )
-    try:
-        v2 = make_event_order_v2_payload(legacy)
-    except Exception as exc:  # noqa: BLE001
-        return False, f"ORDER ERROR payload: {exc}"
-    mode = "LIVE" if args.live else "DRY-RUN"
-    words = kalshi_bet_words(row, "no")
-    if brute:
-        summary = with_kalshi(
-            f"{mode} BUY NO {words} ({row.ticker}) count={count} "
-            f"brute-force limit={fmt_cents(limit_cents)}"
-        )
-    else:
-        summary = with_kalshi(
-            f"{mode} BUY NO {words} ({row.ticker}) count={count} "
-            f"ask={fmt_cents(ask)} limit={fmt_cents(limit_cents)}"
-        )
-    ORDER_LOG.record(
-        summary,
-        kind="order_built",
-        detail=f"payload_v2={json.dumps(v2, sort_keys=True)}",
-        ticker=row.ticker,
-        mode=mode,
-        live=bool(args.live),
-        ok=None if args.live else True,
-    )
-    _echo_order(args, f"ORDER SUBMITTING: {summary}")
-    if not args.live:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=count,
-            limit_cents=limit_cents,
-            live=False,
-            dry_run=True,
-            note=summary,
-            side="no",
-        )
-        status = summary + " (not submitted; memory-log)"
-        _echo_order(args, f"ORDER STATUS: {status}")
-        return True, status
-    try:
-        info = signed_json_request(
-            args,
-            method="POST",
-            path="/trade-api/v2/portfolio/events/orders",
-            body=v2,
-            timeout=float(getattr(args, "order_submit_timeout", 10.0)),
-        )
-    except Exception as exc:  # noqa: BLE001
-        fail = f"ORDER FAIL {row.ticker}: {exc}"
-        ORDER_LOG.record(fail, kind="order_error", detail=str(exc), ticker=row.ticker, mode=mode, live=True, ok=False)
-        _echo_order(args, f"ORDER STATUS: {fail}")
-        return False, fail
-    http_status = info.get("http_status")
-    ok = http_status is None or (isinstance(http_status, int) and 200 <= http_status < 300)
-    fill = _fill_text(info, count)
-    msg = with_kalshi(
-        f"LIVE SENT HTTP={http_status} BUY NO {row.ticker} count={count} "
-        f"limit={fmt_cents(limit_cents)}{fill}"
-        if ok
-        else f"LIVE REJECT BUY NO {row.ticker} http={http_status}{fill}"
-    )
-    ORDER_LOG.record(msg, kind="order_response", ticker=row.ticker, mode=mode, live=True, ok=ok)
-    filled, _src = extract_filled_count_from_submit_info(info, count)
-    if ok and filled and filled > 0:
-        SESSION_BETS.record_buy(
-            ticker=row.ticker,
-            title=row.title or row.yes_sub_title or "",
-            count=int(filled),
-            limit_cents=limit_cents,
-            live=True,
-            dry_run=False,
-            note=msg,
-            side="no",
-        )
-    _echo_order(args, f"ORDER STATUS: {msg}")
-    return ok, msg
+    item = prepare_kalshi_buy(args=args, row=row, quote=quote, side="no")
+    _item, ok, status = run_kalshi_batch(args, [item])[0]
+    return ok, status
 
 
 @dataclass
@@ -3076,6 +3008,7 @@ class BrowserState:
     order_echo: list[str] = field(default_factory=list)
     confirm_report: dict[str, int] = field(default_factory=dict)
     polymarket: Any = None
+    pp_mode: bool = False
 
     def market_available(self, row: MarketRow) -> bool:
         if self.session is None:
@@ -3085,7 +3018,11 @@ class BrowserState:
             return False
         st = self.session.state()
         series = row_series(row)
-        if st.game_tds >= 1 and series in {"KXNFLFIRSTTD", "KXNCAAFFIRSTTDTEAM"}:
+        if st.game_tds >= 1 and series in {
+            "KXNFLFIRSTTD",
+            "KXNFLFIRSTTDTEAM",
+            "KXNCAAFFIRSTTDTEAM",
+        }:
             return False
         return True
 
@@ -3226,6 +3163,65 @@ def _nhl_mode(state: BrowserState) -> bool:
     return nhl_from_seed(state.seed_series, state.rows)
 
 
+def _nfl_mode(state: BrowserState) -> bool:
+    if str(state.seed_series or "").upper().startswith("KXNFL"):
+        return True
+    return is_nfl_rows(state.rows)
+
+
+def _team_play_mode(state: BrowserState) -> bool:
+    """CFB-style team fg/td on the > prompt. NFL --script FILTER keeps the FG ladder."""
+    if _nhl_mode(state) or bool(getattr(state, "pp_mode", False)):
+        return False
+    if _college_mode(state):
+        return True
+    if _nfl_mode(state):
+        return not bool(getattr(state, "script_mode", False))
+    return False
+
+
+def prompt_marker(state: BrowserState) -> str:
+    if bool(getattr(state, "pp_mode", False)):
+        who = str(getattr(state, "committed_player", "") or "").strip().lower()
+        if who:
+            return f"pp {who}> "
+        return "pp> "
+    return "> "
+
+
+def _install_prompt_completer(state: BrowserState) -> None:
+    """Tab completes player last names in pp>, teams otherwise."""
+    try:
+        import readline
+    except ImportError:
+        return
+
+    def complete(text: str, idx: int) -> str | None:
+        needle = str(text or "").lower()
+        if bool(getattr(state, "pp_mode", False)):
+            names = catalog_player_names(state.rows)
+            hits = [n for n in names if n.lower().startswith(needle)]
+        elif state.session is not None:
+            st = state.session.state()
+            hits = [
+                t.lower()
+                for t in (st.away, st.home)
+                if t and t.lower().startswith(needle)
+            ]
+        else:
+            hits = []
+        try:
+            return hits[idx]
+        except IndexError:
+            return None
+
+    readline.set_completer(complete)
+    readline.set_completer_delims(" \t\n")
+    readline.parse_and_bind("tab: complete")
+    readline.parse_and_bind("set completion-ignore-case on")
+    readline.parse_and_bind("set show-all-if-ambiguous on")
+
+
 def _sync_draft_intent(state: BrowserState) -> None:
     """If a TD draft is open, re/ru/pat/d updates legs when those tokens change."""
     if state.session is None or state.draft is None:
@@ -3324,6 +3320,7 @@ def confirm_td_draft(state: BrowserState) -> None:
             state.tracker.ensure_quotes(tickers, force=True)
         state.order_busy = True
         try:
+            batch: list[KalshiPending] = []
             for bet in armed:
                 row = next((r for r in state.rows if r.ticker.upper() == bet.market_id.upper()), None)
                 if row is None:
@@ -3332,39 +3329,19 @@ def confirm_td_draft(state: BrowserState) -> None:
                     _note(f"ORDER SKIPPED: {bet.market_id} missing ticker")
                     continue
                 quote = state.tracker.quote(row.ticker)
-                live = bool(getattr(state.args, "live", False))
                 side = str(getattr(bet.side, "value", bet.side) or "yes").lower()
-                ask = quote.yes_ask if quote is not None else None
-                if side == "no":
-                    ask = quote.no_ask if quote is not None else None
-                if ask is None and not live and not brute:
-                    note = with_kalshi(
-                        f"DRY-RUN BUY {side.upper()} {kalshi_bet_words(row, side)} "
-                        f"({row.ticker}) (no ask yet)"
+                batch.append(
+                    prepare_kalshi_buy(
+                        args=state.args, row=row, quote=quote, side=side
                     )
-                    SESSION_BETS.record_buy(
-                        ticker=row.ticker,
-                        title=row.title or row.yes_sub_title or "",
-                        count=_play_quantity(state),
-                        limit_cents=None,
-                        live=False,
-                        dry_run=True,
-                        note=note,
-                        side=side,
-                    )
-                    _note(f"ORDER SUBMITTING: {note}")
-                    _note(f"ORDER STATUS: {note} (not submitted; memory-log)")
-                    submitted.append(row.ticker)
-                    continue
-                if side == "no":
-                    ok, status = buy_no_for_market(args=state.args, row=row, quote=quote)
-                else:
-                    ok, status = buy_yes_for_market(args=state.args, row=row, quote=quote)
+                )
+            for item, ok, status in run_kalshi_batch(
+                state.args, batch, echo=_note
+            ):
                 if ok:
-                    submitted.append(row.ticker)
-                    state.order_echo.append(f"ORDER STATUS: {status}")
+                    submitted.append(item.ticker)
                 else:
-                    failed.append(row.ticker)
+                    failed.append(item.ticker)
                     missed.append(short_label(status, 40))
                     _note(f"ORDER STATUS: {status}")
         finally:
@@ -3379,6 +3356,7 @@ def confirm_td_draft(state: BrowserState) -> None:
         poly = state.polymarket or PolymarketVenue()
         qty = _play_quantity(state)
         live = bool(getattr(state.args, "live", False))
+        poly_jobs = []
         for bet in armed:
             intent = _intent_for(bet)
             if intent is None:
@@ -3398,8 +3376,11 @@ def confirm_td_draft(state: BrowserState) -> None:
                 poly_skipped += 1
                 _note(f"ORDER STATUS: {result.note}")
                 continue
-            poly_submitted += 1
+            poly_jobs.append(result)
+        for result in poly_jobs:
             _note(f"ORDER SUBMITTING: {result.note}")
+        for result in poly_jobs:
+            poly_submitted += 1
             _note(f"ORDER STATUS: {result.note}")
     pending_before = state.session.pending_extra_team
     before_n = len(state.session.store.events())
@@ -3463,7 +3444,8 @@ def confirm_td_draft(state: BrowserState) -> None:
 def handle_filter_tab(state: BrowserState) -> None:
     q = parse_play_query(state.filter_text)
     if state.session is not None and (
-        q.kind in {"fg", "saf"} or (_college_mode(state) and q.kind in {None, "td", "fg", "saf"})
+        (q.kind in {"fg", "saf"} and not bool(getattr(state, "pp_mode", False)))
+        or (_team_play_mode(state) and q.kind in {None, "td", "fg", "saf"})
     ):
         st = state.session.state()
         new_text, hits = tab_complete_team(state.filter_text, [st.away, st.home])
@@ -3511,6 +3493,19 @@ def handle_filter_tab(state: BrowserState) -> None:
 
 def handle_filter_enter(state: BrowserState) -> None:
     q = parse_play_query(state.filter_text)
+    if q.pp:
+        state.pp_mode = True
+        if q.kind is None and not q.name_tokens:
+            state.message = "pp>  tab Last,First · then td re / td ru"
+            return
+    if (
+        bool(getattr(state, "pp_mode", False))
+        and state.committed_player
+        and q.kind == "td"
+        and not q.name_tokens
+    ):
+        state.filter_text = f"{state.committed_player} {state.filter_text}"
+        q = parse_play_query(state.filter_text)
     if state.draft is not None:
         confirm_td_draft(state)
         return
@@ -3619,13 +3614,32 @@ def handle_filter_enter(state: BrowserState) -> None:
         state.message = msg
         _log_script_draft(state)
         return
-    if q.kind == "td" and _college_mode(state) and state.session is not None:
+    if q.kind in {"fg", "saf", "qend"} and bool(getattr(state, "pp_mode", False)):
+        state.pp_mode = False
+    if (
+        q.kind == "td"
+        and state.session is not None
+        and not q.pp
+        and q.name_tokens
+        and resolve_game_team(
+            q.name_tokens[0],
+            state.session.state().away,
+            state.session.state().home,
+        )
+    ):
+        state.pp_mode = False
+    if q.kind == "td" and _team_play_mode(state) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"td which team? {st.away.lower()} / {st.home.lower()}"
             return
         team = resolve_game_team(q.name_tokens[0], st.away, st.home)
         if not team:
+            if _nfl_mode(state):
+                state.message = (
+                    f"td which team? {st.away.lower()} / {st.home.lower()} · or pp for player"
+                )
+                return
             handle_filter_tab(state)
             return
         draft, _cands, msg = arm_ncaaf_td_draft(
@@ -3665,7 +3679,7 @@ def handle_filter_enter(state: BrowserState) -> None:
         state.message = msg
         _log_script_draft(state)
         return
-    if q.kind == "fg" and _college_mode(state) and state.session is not None:
+    if q.kind == "fg" and _team_play_mode(state) and state.session is not None:
         st = state.session.state()
         if not q.name_tokens:
             state.message = f"fg which team? {st.away.lower()} / {st.home.lower()}"
@@ -3721,19 +3735,24 @@ def handle_filter_enter(state: BrowserState) -> None:
         _log_script_draft(state)
         return
     if q.name_tokens and q.kind is None and q.intent is None:
-        if _college_mode(state) and state.session is not None:
+        if _team_play_mode(state) and state.session is not None:
             st = state.session.state()
             team = resolve_game_team(q.name_tokens[0], st.away, st.home)
             if team:
                 state.filter_text = team.lower() + " "
                 state.message = f"team {team} · type td then Enter"
                 return
+            if _nfl_mode(state) and not bool(getattr(state, "pp_mode", False)):
+                state.message = (
+                    f"team? {st.away.lower()} / {st.home.lower()} · pp for player"
+                )
+                return
         hits, display = unique_player_rows(state.rows, q.name_tokens)
         if display:
-            last = display.split()[-1]
-            state.committed_player = last
-            state.filter_text = last + " "
-            state.message = f"player {display} · type td then Enter"
+            label = player_sort_name(display) or display
+            state.committed_player = label
+            state.filter_text = label + " "
+            state.message = f"player {label} · type td then Enter"
             return
         handle_filter_tab(state)
         return
@@ -4446,6 +4465,23 @@ NCAAF prompt  (no market list, no /)
   q             quit
 """.strip()
 
+NFL_PROMPT_HELP = """
+NFL prompt  (no market list, no /)
+  k fg          Kansas City FG +3 and newly cleared totals
+  k td          KC first TD + Q/H overs a +6 clears
+  k saf         KC safety +2 and newly cleared totals
+  pp            drop into pp> ; Tab Last,First (All then J vs D), then td re
+  pp watson td re
+  pat / 2pt     extra point after a sent TD
+  qend          end this quarter (Q2 also 1H)
+  o             orders
+  rb            undo last play, then y/n to sell those legs
+  empty Enter   send the armed bundle
+  c             cancel armed bundle / pp (not sent)
+  save NAME     snapshot score/plays/sent markets (no orders)
+  q             quit
+""".strip()
+
 NHL_PROMPT_HELP = """
 NHL prompt  (no market list, no /)
   fl g          Florida goal +1 and newly cleared overs
@@ -4816,7 +4852,11 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
     if low in {"q", "quit", "exit"}:
         return ["quit"]
     if low in {"h", "help", "?"}:
-        return [NHL_PROMPT_HELP if _nhl_mode(state) else PROMPT_HELP]
+        if _nhl_mode(state):
+            return [NHL_PROMPT_HELP]
+        if _nfl_mode(state):
+            return [NFL_PROMPT_HELP]
+        return [PROMPT_HELP]
     if low in {"o", "orders"}:
         return format_order_lines(state)
     if low in {"rb", "rollback"}:
@@ -4839,7 +4879,11 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
             state.rollback_offer = play
         return lines
     if low in {"c", "x", "cancel"}:
+        was_pp = bool(getattr(state, "pp_mode", False))
+        state.pp_mode = False
         if state.draft is None:
+            if was_pp:
+                return ["cancelled pp"]
             return ["nothing to cancel"]
         cmd = (state.last_play_raw or state.filter_text or "").strip()
         cancel_prompt_draft(state)
@@ -4960,7 +5004,7 @@ def run_college_prompt(
         sport = sport_from_seed(seed_series, rows)
         if sport == "nhl":
             banner_name = "hockey"
-        elif sport == "ncaaf":
+        elif sport in {"ncaaf", "nfl"}:
             banner_name = "football"
     banner = load_banner(banner_name)
     if banner:
@@ -4986,11 +5030,12 @@ def run_college_prompt(
             f"{format_game_stats(state)}"
         )
         print(f"loaded {saved.get('_name')} · {format_game_stats(state)}")
+    _install_prompt_completer(state)
     try:
         while True:
             print(format_game_stats(state))
             try:
-                line = input(paint(args, "prompt", "> "))
+                line = input(paint(args, "prompt", prompt_marker(state)))
             except EOFError:
                 print()
                 break
@@ -6040,8 +6085,9 @@ def main(argv: list[str] | None = None) -> int:
         sport = sport_from_seed(seed_series, rows)
         college = sport == "ncaaf"
         nhl = sport == "nhl"
-        if college or nhl:
-            kind = "NHL" if nhl else "NCAAF"
+        nfl = sport == "nfl"
+        if college or nhl or nfl:
+            kind = "NHL" if nhl else "NCAAF" if college else "NFL"
             eprint(
                 f"discovered {len(rows)} markets across {len(hits)} series "
                 f"in {elapsed:.1f}s; {kind} prompt ({args.kalshi_env}/{mode})"
