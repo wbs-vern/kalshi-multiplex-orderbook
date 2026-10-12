@@ -4754,7 +4754,7 @@ def preview_venue_legs(state: BrowserState) -> list[dict[str, Any]]:
         outcome = extra.get("long_label") if api_side == "YES" else extra.get("short_label")
         out.append(
             {
-                "side": leg["side"],
+                "side": "BUY_LONG" if api_side == "YES" else "BUY_SHORT",
                 "ticker": resolved.market_id,
                 "reason": poly_bet_words(
                     intent, resolved, api_side=api_side, outcome=str(outcome or "") or None
@@ -4800,7 +4800,10 @@ def format_draft_lines(state: BrowserState) -> list[str]:
             ).label or leg["reason"] or leg["title"] or leg["ticker"]
         else:
             label = leg["reason"] or leg["title"] or leg["ticker"]
-        body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
+        if venue == "polymarket" and str(label).startswith(("BUY_LONG", "BUY_SHORT")):
+            body = paint(args, "bet", f"  {label}  {leg['ticker']}")
+        else:
+            body = paint(args, "bet", f"  {str(leg['side']):<9} {label}  {leg['ticker']}")
         tag = paint(args, f"venue_{venue}", f"<{venue}>")
         lines.append(f"{body}  {tag}")
         if bool(getattr(args, "verbose_weblinks", False)):

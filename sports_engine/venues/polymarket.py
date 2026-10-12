@@ -145,6 +145,8 @@ class PolymarketMarket:
     short_team: str | None = None
     long_label: str = ""
     short_label: str = ""
+    long_id: str = ""
+    short_id: str = ""
 
 
 def _norm(text: str) -> str:
@@ -280,6 +282,19 @@ def _side_meta(
     return long_team, short_team, long_label, short_label
 
 
+def _side_ids(raw: dict[str, Any]) -> tuple[str, str]:
+    long_id = short_id = ""
+    for side in raw.get("marketSides") or []:
+        if not isinstance(side, dict):
+            continue
+        sid = str(side.get("id") or "")
+        if side.get("long") is True:
+            long_id = sid
+        elif side.get("long") is False:
+            short_id = sid
+    return long_id, short_id
+
+
 _TEAM_SIDE_KINDS = {
     KIND_PERIOD_WINNER,
     KIND_QUARTER_WINNER,
@@ -325,6 +340,45 @@ def _strip_side_prefix(label: str, side: str) -> str:
     return text
 
 
+def poly_period_label(kind: str, period: int | None) -> str:
+    if kind in {KIND_QUARTER_TOTAL, KIND_QUARTER_SPREAD, KIND_QUARTER_WINNER} and period:
+        return f"Q{period}"
+    if kind in {KIND_HALF_TOTAL, KIND_HALF_SPREAD, KIND_HALF_WINNER, KIND_TEAM_TOTAL} and period in {1, 2}:
+        return "1H" if period == 1 else "2H"
+    if kind in {KIND_PERIOD_TOTAL, KIND_PERIOD_SPREAD, KIND_PERIOD_WINNER} and period:
+        return f"P{period}"
+    if kind in {KIND_GAME_TOTAL, KIND_GAME_SPREAD, KIND_GAME_WINNER} or (
+        kind == KIND_TEAM_TOTAL and not period
+    ):
+        return "game"
+    return ""
+
+
+def poly_posted_outcome(
+    api_side: str | None,
+    extra: dict[str, Any] | None,
+) -> dict[str, str]:
+    """BUY_LONG = marketSides long, BUY_SHORT = short. Never Kalshi YES/NO."""
+    yes = str(api_side or "yes").upper() != "NO"
+    extra = extra or {}
+    line = extra.get("line")
+    line_s = ""
+    if line is not None and line != "":
+        try:
+            line_s = f"{float(line):g}"
+        except (TypeError, ValueError):
+            line_s = str(line)
+    label = str(extra.get("long_label" if yes else "short_label") or ("Over" if yes else "Under"))
+    return {
+        "post": "BUY_LONG" if yes else "BUY_SHORT",
+        "label": label,
+        "team": str(extra.get("long_team" if yes else "short_team") or ""),
+        "side_id": str(extra.get("long_id" if yes else "short_id") or ""),
+        "line": line_s,
+        "period": str(extra.get("period_label") or ""),
+    }
+
+
 def poly_bet_words(
     intent: BetIntent,
     market: ResolvedMarket | None = None,
@@ -332,29 +386,25 @@ def poly_bet_words(
     api_side: str | None = None,
     outcome: str | None = None,
 ) -> str:
-    """Human line for READY/STATUS. Prefer the Polymarket title, not the Kalshi reason."""
-    title = ""
+    """Posted exchange outcome: BUY_LONG/SHORT, side id, threshold, period."""
     extra: dict[str, Any] = {}
     if market is not None:
-        title = str(getattr(market, "title", None) or "")
         raw = getattr(market, "extra", None)
         if isinstance(raw, dict):
             extra = raw
-        if not title:
-            title = str(extra.get("question") or "")
     want = str(getattr(intent.side, "value", intent.side) or "yes").upper()
-    api = str(api_side or want).upper()
-    if api == "YES":
-        signed = f"{extra.get('long_team') or ''} {extra.get('long_label') or ''}".strip()
-    else:
-        signed = f"{extra.get('short_team') or ''} {extra.get('short_label') or ''}".strip()
-    title_words = title.strip() or _strip_side_prefix(intent.label, want) or intent.kind
-    if api_side and api_side != want:
-        tag = outcome or signed
-        if tag:
-            return f"{title_words} as {api} {tag}".rstrip()
-        return title_words
-    return signed or title_words
+    posted = poly_posted_outcome(api_side or want, extra)
+    bits = [posted["post"]]
+    if posted["team"]:
+        bits.append(posted["team"])
+    bits.append(posted["label"] if posted["label"] else (outcome or ""))
+    if posted["label"].lower() in {"over", "under"} and posted["line"]:
+        bits.append(posted["line"])
+    if posted["period"]:
+        bits.append(posted["period"])
+    if posted["side_id"]:
+        bits.append(f"side={posted['side_id']}")
+    return " ".join(b for b in bits if b)
 
 
 def poly_api_side(
@@ -450,6 +500,7 @@ def classify_polymarket_market(
     period = _period_from_text(blob) or _period_from_slug(slug)
     aliases = team_aliases or {}
     long_team, short_team, long_label, short_label = _side_meta(raw, aliases)
+    long_id, short_id = _side_ids(raw)
     team = long_team or short_team or _team_from_text(blob, aliases)
     kind = ""
     floor = line
@@ -485,6 +536,8 @@ def classify_polymarket_market(
             short_team=short_team,
             long_label=long_label,
             short_label=short_label,
+            long_id=long_id,
+            short_id=short_id,
         )
     if sports_type.startswith(("football_", "hockey_")):
         kind, period, team, floor = _apply_poly_overrides(
@@ -512,6 +565,8 @@ def classify_polymarket_market(
             short_team=short_team,
             long_label=long_label,
             short_label=short_label,
+            long_id=long_id,
+            short_id=short_id,
         )
     if "first 10" in blob or "first ten" in blob or "f10" in blob:
         kind = KIND_FIRST_10
@@ -573,6 +628,8 @@ def classify_polymarket_market(
         short_team=short_team,
         long_label=long_label,
         short_label=short_label,
+        long_id=long_id,
+        short_id=short_id,
     )
 
 
@@ -716,6 +773,26 @@ class PolymarketVenue:
             markets_from_payload(data, sport=self.sport, team_aliases=self.team_aliases)
         )
 
+    def _resolved(self, market: PolymarketMarket) -> ResolvedMarket:
+        line = market.line if market.line is not None else market.floor
+        return ResolvedMarket(
+            venue=self.name,
+            market_id=market.slug or market.question,
+            title=market.title or market.question,
+            extra={
+                "question": market.question,
+                "line": line,
+                "long_team": market.long_team,
+                "short_team": market.short_team,
+                "long_label": market.long_label,
+                "short_label": market.short_label,
+                "long_id": market.long_id,
+                "short_id": market.short_id,
+                "period_label": poly_period_label(market.kind, market.period),
+                "kind": market.kind,
+            },
+        )
+
     def resolve(self, intent: BetIntent) -> ResolvedMarket | None:
         sport = intent.sport or self.sport
         src = str(intent.source_id or "").strip().lower()
@@ -723,19 +800,7 @@ class PolymarketVenue:
             for market in self.markets:
                 slug = str(market.slug or "").strip().lower()
                 if slug and slug == src:
-                    return ResolvedMarket(
-                        venue=self.name,
-                        market_id=market.slug or market.question,
-                        title=market.title or market.question,
-                        extra={
-                            "question": market.question,
-                            "line": market.floor,
-                            "long_team": market.long_team,
-                            "short_team": market.short_team,
-                            "long_label": market.long_label,
-                            "short_label": market.short_label,
-                        },
-                    )
+                    return self._resolved(market)
         for market in self.markets:
             if sport and market.sport and market.sport != sport:
                 continue
@@ -767,19 +832,7 @@ class PolymarketVenue:
             }:
                 if not _floor_close(intent.floor, market.floor):
                     continue
-            return ResolvedMarket(
-                venue=self.name,
-                market_id=market.slug or market.question,
-                title=market.title or market.question,
-                extra={
-                    "question": market.question,
-                    "line": market.floor,
-                    "long_team": market.long_team,
-                    "short_team": market.short_team,
-                    "long_label": market.long_label,
-                    "short_label": market.short_label,
-                },
-            )
+            return self._resolved(market)
         return None
 
     def submit(
@@ -805,7 +858,7 @@ class PolymarketVenue:
         )
         if not live:
             note = (
-                f"POLYMARKET DRY-RUN BUY {want_side} {human} ({market.market_id}) "
+                f"POLYMARKET DRY-RUN {human} ({market.market_id}) "
                 f"qty={quantity}"
             )
             return VenueResult(
@@ -875,7 +928,7 @@ class PolymarketVenue:
                 status="failed",
                 intent=intent,
                 market_id=market.market_id,
-                note=f"POLYMARKET FAIL BUY {want_side} {human} ({market.market_id}): {extra}",
+                note=f"POLYMARKET FAIL {human} ({market.market_id}): {extra}",
                 dry_run=True,
             )
         order_id = ""
@@ -885,7 +938,7 @@ class PolymarketVenue:
                 nested = resp.get("order")
                 if isinstance(nested, dict):
                     order_id = str(nested.get("id") or "")
-        note = f"POLYMARKET LIVE BUY {want_side} {human} ({market.market_id}) qty={quantity} "
+        note = f"POLYMARKET LIVE {human} ({market.market_id}) qty={quantity} "
         if used_brute:
             note += f"brute-force limit={contract_price:.2f} tif=immediate_or_cancel"
         elif ask is not None:

@@ -389,9 +389,10 @@ class TestPolymarketVenue(unittest.TestCase):
         ):
             live = venue.submit(mizz_yes, resolved, quantity=1, live=True, context=ctx)
         self.assertEqual(posted.get("side"), "NO")
-        self.assertIn("Missouri wins by over 2.5", live.note)
-        self.assertIn(" as NO", live.note)
+        self.assertIn("BUY_SHORT", live.note)
+        self.assertIn("MIZZ", live.note)
         self.assertIn("-2.50", live.note)
+        self.assertNotIn(" as NO", live.note)
         self.assertIn("(", live.note)
 
     def test_classify_period_total(self) -> None:
@@ -434,7 +435,7 @@ class TestPolymarketVenue(unittest.TestCase):
         dry = venue.submit(hit_intent, resolved, quantity=1, live=False)
         self.assertTrue(dry.dry_run)
         self.assertIn("DRY-RUN", dry.note)
-        self.assertIn("1st period over 0.5", dry.note)
+        self.assertIn("BUY_LONG Over 0.5 P1", dry.note)
         self.assertIn("fla-sj-p1-over-05", dry.note)
         self.assertNotIn("live ignored", dry.note)
         from unittest.mock import patch

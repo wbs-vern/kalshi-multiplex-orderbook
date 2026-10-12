@@ -20,7 +20,10 @@ from sports_engine.intents import KIND_GAME_TOTAL, KIND_TEAM_TOTAL, infer_intent
 from sports_engine.models import BetSide, EventType, GameEvent, GameState, TeamStats
 from sports_engine.strategies.quarter_end import preview_qend
 from sports_engine.venues.polymarket import (
+    PolymarketVenue,
     classify_polymarket_market,
+    poly_api_side,
+    poly_bet_words,
     series_for_market,
 )
 from sports_engine.venues.router import parse_backend_names
@@ -59,11 +62,13 @@ def _spread(*, period: str, line: float, title_team: str, title_short: str, spor
         "line": line,
         "marketSides": [
             {
+                "id": f"long-{period}-{sign}-{_pt(mag)}",
                 "long": True,
                 "description": long_desc,
                 "team": {"abbreviation": "buf", "name": "Buffalo Bills"},
             },
             {
+                "id": f"short-{period}-{sign}-{_pt(mag)}",
                 "long": False,
                 "description": short_desc,
                 "team": {"abbreviation": "lar", "name": "Los Angeles Rams"},
@@ -84,10 +89,32 @@ def _tt(kind: str, team: str, line: float, sports_type: str) -> dict:
         "line": line,
         "marketSides": [
             {
+                "id": f"over-{kind}-{team.lower()}-{_pt(line)}",
                 "long": True,
-                "description": f"Over {line}",
+                "description": "Over",
                 "team": {"abbreviation": team.lower(), "name": team},
-            }
+            },
+            {
+                "id": f"under-{kind}-{team.lower()}-{_pt(line)}",
+                "long": False,
+                "description": "Under",
+                "team": {"abbreviation": team.lower(), "name": team},
+            },
+        ],
+    }
+
+
+def _q_total(line: float) -> dict:
+    return {
+        "slug": f"tsc-nfl-buf-lar-2026-10-12-1q-{_pt(line)}",
+        "title": f"Over {line} total points in 1st quarter",
+        "titleShort": f"Over {line} 1Q",
+        "description": f"Yes if both teams combine for over {line} points in the first quarter.",
+        "sportsMarketType": "football_game_first_quarter_total",
+        "line": line,
+        "marketSides": [
+            {"id": f"over-1q-{_pt(line)}", "long": True, "description": "Over"},
+            {"id": f"under-1q-{_pt(line)}", "long": False, "description": "Under"},
         ],
     }
 
@@ -194,6 +221,25 @@ def buf_lar_event() -> dict:
 
 def _rows():
     return rows_from_polymarket_event(buf_lar_event(), sport="nfl")
+
+
+def _posted(raw: dict, side: BetSide) -> str:
+    row = rows_from_polymarket_event(
+        {"slug": "nfl-buf-lar-2026-10-12", "markets": [raw]},
+        sport="nfl",
+    )[0]
+    market = classify_polymarket_market(raw, sport="nfl")
+    venue = PolymarketVenue([market], sport="nfl")
+    intent = infer_intent(row, side, game_code="nfl-buf-lar-2026-10-12")
+    resolved = venue.resolve(intent)
+    assert resolved is not None
+    extra = resolved.extra if isinstance(resolved.extra, dict) else {}
+    api = poly_api_side(
+        intent,
+        long_team=extra.get("long_team"),
+        short_team=extra.get("short_team"),
+    )
+    return poly_bet_words(intent, resolved, api_side=api)
 
 
 def _state_q2_half() -> GameState:
@@ -423,6 +469,53 @@ class TestNflPolyQend(unittest.TestCase):
         self.assertIn("sent 1/1", blob)
         self.assertNotIn("sent 0/", blob)
 
+    def test_q1_total_under_is_buy_short_under(self) -> None:
+        raw = _q_total(7.5)
+        note = _posted(raw, BetSide.NO)
+        self.assertTrue(note.startswith("BUY_SHORT"), note)
+        self.assertIn("Under", note)
+        self.assertIn("7.5", note)
+        self.assertIn("Q1", note)
+        self.assertIn("side=under-1q-7pt5", note)
+        self.assertNotIn("BUY NO", note)
+        over = _posted(raw, BetSide.YES)
+        self.assertTrue(over.startswith("BUY_LONG"), over)
+        self.assertIn("Over", over)
+        self.assertIn("side=over-1q-7pt5", over)
+
+    def test_spread_posted_outcome_matches_cover(self) -> None:
+        neg = _spread(
+            period="1q",
+            line=-1.5,
+            title_team="Buffalo Bills",
+            title_short="BUF -1.5 1Q",
+            sports_type="football_team_first_quarter_spread",
+        )
+        pos = _spread(
+            period="1q",
+            line=1.5,
+            title_team="Los Angeles Rams",
+            title_short="LAR -1.5 1Q",
+            sports_type="football_team_first_quarter_spread",
+        )
+        # Q1 3-3: BUF -1.5 misses → BUY_SHORT LAR +1.50. LAR -1.5 misses → BUY_LONG BUF +1.50.
+        miss_buf = _posted(neg, BetSide.NO)
+        self.assertIn("BUY_SHORT", miss_buf)
+        self.assertIn("LAR", miss_buf)
+        self.assertIn("+1.50", miss_buf)
+        self.assertIn("side=short-1q-neg-1pt5", miss_buf)
+        miss_lar = _posted(pos, BetSide.NO)
+        self.assertIn("BUY_LONG", miss_lar)
+        self.assertIn("BUF", miss_lar)
+        self.assertIn("+1.50", miss_lar)
+        self.assertNotIn(" as NO", miss_lar)
+        # Q2 LAR by 7: LAR -1.5 hits → BUY_SHORT LAR -1.50.
+        cover_lar = _posted(pos, BetSide.YES)
+        self.assertIn("BUY_SHORT", cover_lar)
+        self.assertIn("LAR", cover_lar)
+        self.assertIn("-1.50", cover_lar)
+        self.assertIn("side=short-1q-pos-1pt5", cover_lar)
+
     def test_infer_intent_full_game_team_total(self) -> None:
         raw = _tt("tt", "BUF", 13.5, "football_team_points_full_game_total")
         row = rows_from_polymarket_event(
@@ -472,6 +565,22 @@ class TestNflPolyCacheQend(unittest.TestCase):
         self.assertEqual(by_id["atc-nfl-buf-lar-2026-10-12-winner-2q-lar"].side, BetSide.YES)
         self.assertEqual(by_id["atc-nfl-buf-lar-2026-10-12-winner-2q-buf"].side, BetSide.NO)
         self.assertEqual(by_id["atc-nfl-buf-lar-2026-10-12-winner-2q-draw"].side, BetSide.NO)
+
+    def test_cache_posted_outcomes(self) -> None:
+        data = json.loads(CACHE.read_text())
+        by_slug = {m.get("slug"): m for m in data["markets"]}
+        q1_total = by_slug["tsc-nfl-buf-lar-2026-10-12-1q-7pt5"]
+        under = _posted(q1_total, BetSide.NO)
+        self.assertIn("BUY_SHORT Under 7.5 Q1", under)
+        self.assertIn("side=2273539", under)
+        neg = by_slug["asc-nfl-buf-lar-2026-10-12-1q-neg-1pt5"]
+        pos = by_slug["asc-nfl-buf-lar-2026-10-12-2q-pos-1pt5"]
+        q1_miss = _posted(neg, BetSide.NO)
+        self.assertIn("BUY_SHORT LAR +1.50 Q1", q1_miss)
+        self.assertIn("side=2273335", q1_miss)
+        q2_cover = _posted(pos, BetSide.YES)
+        self.assertIn("BUY_SHORT LAR -1.50 Q2", q2_cover)
+        self.assertIn("side=2273365", q2_cover)
 
 
 def re_total(slug: str) -> bool:
