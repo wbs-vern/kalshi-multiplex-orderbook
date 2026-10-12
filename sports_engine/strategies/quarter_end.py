@@ -89,6 +89,16 @@ def _settle_period(
         )
 
     if winner_series:
+        has_tie = False
+        for row in rows:
+            if row_series(row) != winner_series:
+                continue
+            mid = market_id(row)
+            suffix = mid.rsplit("-", 1)[-1]
+            team = poly_winner_token(row) or team_abbrev_from_row(row, game_state.game_code)
+            if is_period_tie_row(row, team) or suffix == "TIE" or (team is None and "TIE" in suffix):
+                has_tie = True
+                break
         for row in rows:
             if row_series(row) != winner_series:
                 continue
@@ -104,6 +114,10 @@ def _settle_period(
             elif team == winner:
                 add(row, BetSide.YES, f"YES — {team} wins {label}")
             elif team in {away, home}:
+                poly_tok = poly_winner_token(row)
+                if winner is None and not has_tie and poly_tok is None:
+                    # Kalshi 2-way may void / $0.50; leave unarmed. Poly Yes/No still NOs.
+                    continue
                 add(row, BetSide.NO, f"NO — {team} wins {label}")
 
     if spread_series:

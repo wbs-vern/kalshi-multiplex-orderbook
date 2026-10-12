@@ -4803,7 +4803,7 @@ def format_draft_lines(state: BrowserState) -> list[str]:
         if venue == "polymarket" and str(label).startswith(("BUY_LONG", "BUY_SHORT")):
             body = paint(args, "bet", f"  {label}  {leg['ticker']}")
         else:
-            body = paint(args, "bet", f"  {str(leg['side']):<9} {label}  {leg['ticker']}")
+            body = paint(args, "bet", f"  {leg['side']:<3} {label}  {leg['ticker']}")
         tag = paint(args, f"venue_{venue}", f"<{venue}>")
         lines.append(f"{body}  {tag}")
         if bool(getattr(args, "verbose_weblinks", False)):
