@@ -116,7 +116,7 @@ class TestNflPrompt(unittest.TestCase):
         self.assertEqual(prompt_marker(state), "pp> ")
         self.assertTrue(any("pp>" in line for line in opened))
         locked = handle_prompt_line(state, "shakir")
-        self.assertEqual(prompt_marker(state), "pp shakir> ")
+        self.assertEqual(prompt_marker(state), "pp shakir,khalil> ")
         self.assertTrue(any("player" in line.lower() and "td" in line.lower() for line in locked))
         armed = handle_prompt_line(state, "td re")
         blob = "\n".join(armed)
@@ -147,7 +147,7 @@ class TestNflPrompt(unittest.TestCase):
         listed = handle_prompt_line(state, "w")
         blob = "\n".join(listed).lower()
         self.assertEqual(prompt_marker(state), "pp> ")
-        self.assertTrue("wentz" in blob or "tab:" in blob)
+        self.assertTrue("wentz" in blob and "watson" in blob)
 
     def test_pp_one_liner(self) -> None:
         state = self._state(rows=player_fixture(), game="26SEP17DETBUF")

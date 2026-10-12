@@ -13,7 +13,7 @@ from sports_engine.browse import (
     arm_td_draft,
     make_browse_session,
 )
-from sports_engine.catalog import player_last_names
+from sports_engine.catalog import player_last_names, player_sort_names, unique_player_rows
 from sports_engine.play_protocol import parse_play_query, tab_complete_player
 
 BUF = "team-buf"
@@ -67,6 +67,74 @@ class TestPlayProtocol(unittest.TestCase):
         text, hits = tab_complete_player("sha", names)
         self.assertEqual(text, "shakir")
         self.assertEqual(hits, ["shakir"])
+
+    def test_jr_and_ii_are_not_last_names(self) -> None:
+        rows = fixture() + [
+            row(
+                "KXNFLFIRSTTD-26SEP17DETBUF-CINCHASE1",
+                "Ja'Marr Chase Jr.: 1st Touchdown",
+                series="KXNFLFIRSTTD",
+                team=DET,
+            ),
+            row(
+                "KXNFLTD-26SEP17DETBUF-CINHIGGINS1-1",
+                "Tee Higgins II: 1+ touchdowns",
+                series="KXNFLTD",
+                team=DET,
+                floor=0.5,
+            ),
+        ]
+        names = [n.lower() for n in player_last_names(rows)]
+        self.assertIn("chase", names)
+        self.assertIn("higgins", names)
+        self.assertNotIn("jr", names)
+        self.assertNotIn("jr.", names)
+        self.assertNotIn("ii", names)
+        text, hits = tab_complete_player("ch", names)
+        self.assertEqual(hits, ["chase"])
+        locked, display = unique_player_rows(rows, ("chase",))
+        self.assertTrue(locked)
+        self.assertIn("Chase", display)
+        none, _ = unique_player_rows(rows, ("jr",))
+        self.assertEqual(none, [])
+        sorts = [n.lower() for n in player_sort_names(rows)]
+        self.assertIn("chase,ja'marr", sorts)
+        self.assertIn("higgins,tee", sorts)
+        self.assertFalse(any(n.startswith("jr") or n.startswith("ii") for n in sorts))
+
+    def test_tab_last_comma_first_disambiguates(self) -> None:
+        rows = fixture() + [
+            row(
+                "KXNFLTD-26SEP17DETBUF-JALLEN-1",
+                "Josh Allen: 1+ touchdowns",
+                series="KXNFLTD",
+                team=BUF,
+                floor=0.5,
+            ),
+            row(
+                "KXNFLTD-26SEP17DETBUF-DALLEN-1",
+                "Davis Allen: 1+ touchdowns",
+                series="KXNFLTD",
+                team=BUF,
+                floor=0.5,
+            ),
+        ]
+        names = player_sort_names(rows)
+        lowered = [n.lower() for n in names]
+        self.assertIn("allen,josh", lowered)
+        self.assertIn("allen,davis", lowered)
+        text, hits = tab_complete_player("all", names)
+        self.assertEqual(text.lower(), "allen,")
+        self.assertEqual(sorted(h.lower() for h in hits), ["allen,davis", "allen,josh"])
+        text_j, hits_j = tab_complete_player("allen,j", names)
+        self.assertEqual([h.lower() for h in hits_j], ["allen,josh"])
+        text_d, hits_d = tab_complete_player("allen,d", names)
+        self.assertEqual([h.lower() for h in hits_d], ["allen,davis"])
+        both, _ = unique_player_rows(rows, ("allen",))
+        self.assertEqual(both, [])
+        locked, display = unique_player_rows(rows, ("allen,josh",))
+        self.assertTrue(locked)
+        self.assertIn("Josh Allen", display)
 
     def test_td_enter_does_not_change_score_and_omits_qb(self) -> None:
         rows = fixture()

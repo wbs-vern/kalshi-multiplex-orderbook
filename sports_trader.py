@@ -117,6 +117,7 @@ from sports_engine.catalog import (
     is_college_rows,
     is_nfl_rows,
     is_nhl_rows,
+    player_sort_name,
     resolve_game_team,
     row_series,
     tab_complete_team,
@@ -3446,7 +3447,7 @@ def handle_filter_enter(state: BrowserState) -> None:
     if q.pp:
         state.pp_mode = True
         if q.kind is None and not q.name_tokens:
-            state.message = "pp>  tab completes last names · then td re / td ru"
+            state.message = "pp>  tab Last,First · then td re / td ru"
             return
     if (
         bool(getattr(state, "pp_mode", False))
@@ -3699,10 +3700,10 @@ def handle_filter_enter(state: BrowserState) -> None:
                 return
         hits, display = unique_player_rows(state.rows, q.name_tokens)
         if display:
-            last = display.split()[-1]
-            state.committed_player = last
-            state.filter_text = last + " "
-            state.message = f"player {display} · type td then Enter"
+            label = player_sort_name(display) or display
+            state.committed_player = label
+            state.filter_text = label + " "
+            state.message = f"player {label} · type td then Enter"
             return
         handle_filter_tab(state)
         return
@@ -4374,7 +4375,7 @@ NFL prompt  (no market list, no /)
   k fg          Kansas City FG +3 and newly cleared totals
   k td          KC first TD + Q/H overs a +6 clears
   k saf         KC safety +2 and newly cleared totals
-  pp            drop into pp> ; Tab last names, Enter, then td re / td ru
+  pp            drop into pp> ; Tab Last,First (All then J vs D), then td re
   pp watson td re
   pat / 2pt     extra point after a sent TD
   qend          end this quarter (Q2 also 1H)

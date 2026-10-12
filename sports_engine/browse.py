@@ -13,7 +13,7 @@ from .catalog import (
     football_team,
     is_college_rows,
     is_nhl_rows,
-    player_last_names,
+    player_sort_names,
     resolve_game_team,
     team_abbrev_from_row,
     teams_from_rows,
@@ -797,4 +797,4 @@ def parse_time_line(text: str, session: SportsSession) -> tuple[str, str] | None
 
 
 def catalog_player_names(rows: Sequence[Any]) -> list[str]:
-    return player_last_names(rows)
+    return player_sort_names(rows)
