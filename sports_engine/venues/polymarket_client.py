@@ -56,11 +56,11 @@ def _first(seq: Any) -> Any:
     return None
 
 
-def best_contract_ask(slug: str, side: str, *, host: str = POLYMARKET_HOST) -> float | None:
-    """Public BBO. YES uses bestAsk/offers; NO uses shortQuote or 1 - best bid."""
+def market_bbo(slug: str, *, host: str = POLYMARKET_HOST) -> tuple[float | None, float | None]:
+    """YES/long (best_bid, best_ask) as 0.01..0.99."""
     slug = str(slug or "").strip().strip("/")
     if not slug:
-        return None
+        return None, None
     quoted = urllib.parse.quote(slug, safe="")
     payload = None
     for path in (
@@ -74,28 +74,41 @@ def best_contract_ask(slug: str, side: str, *, host: str = POLYMARKET_HOST) -> f
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, urllib.error.HTTPError):
             continue
     if not isinstance(payload, dict):
-        return None
+        return None, None
     data = payload.get("marketData") if isinstance(payload.get("marketData"), dict) else payload
     if not isinstance(data, dict):
         data = payload
     book = data.get("book") if isinstance(data.get("book"), dict) else data
-    side_u = str(side or "yes").upper()
-    if side_u == "NO":
-        short = _px(book.get("shortQuote"))
-        if short is not None:
-            return short
-        no_book = book.get("no") if isinstance(book.get("no"), dict) else {}
-        no_asks = no_book.get("asks") if isinstance(no_book, dict) else None
-        if no_asks:
-            return _px(_first(no_asks))
-        bid = _px(book.get("bestBid")) or _px(_first(book.get("bids")))
-        return round(1.0 - bid, 2) if bid is not None else None
-    return (
+    bid = _px(book.get("bestBid")) or _px(_first(book.get("bids")))
+    ask = (
         _px(book.get("bestAsk"))
         or _px(book.get("longQuote"))
         or _px(_first(book.get("offers")))
         or _px(_first(book.get("asks")))
     )
+    return bid, ask
+
+
+def best_contract_ask(slug: str, side: str, *, host: str = POLYMARKET_HOST) -> float | None:
+    """Public BBO. YES uses bestAsk/offers; NO uses shortQuote or 1 - best bid."""
+    bid, ask = market_bbo(slug, host=host)
+    side_u = str(side or "yes").upper()
+    if side_u == "NO":
+        if bid is not None:
+            return round(1.0 - bid, 2)
+        return None
+    return ask
+
+
+def best_contract_bid(slug: str, side: str, *, host: str = POLYMARKET_HOST) -> float | None:
+    """Exit price for a long. YES uses bestBid; NO uses 1 - bestAsk."""
+    bid, ask = market_bbo(slug, host=host)
+    side_u = str(side or "yes").upper()
+    if side_u == "NO":
+        if ask is not None:
+            return round(1.0 - ask, 2)
+        return None
+    return bid
 
 
 def retrieve_event_by_slug(slug: str, *, host: str = POLYMARKET_HOST) -> dict[str, Any] | None:

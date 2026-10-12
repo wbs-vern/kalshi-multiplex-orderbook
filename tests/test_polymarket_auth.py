@@ -118,6 +118,18 @@ class TestPolymarketAuth(unittest.TestCase):
             "sports_engine.venues.polymarket_client._http_get_json", return_value=bbo
         ):
             self.assertEqual(best_contract_ask("tsc-nfl-buf-lar-1q", "YES"), 0.42)
+        from sports_engine.venues.polymarket_client import market_bbo
+
+        bbo2 = {
+            "marketData": {
+                "bestBid": {"value": "0.41", "currency": "USD"},
+                "bestAsk": {"value": "0.42", "currency": "USD"},
+            }
+        }
+        with patch(
+            "sports_engine.venues.polymarket_client._http_get_json", return_value=bbo2
+        ):
+            self.assertEqual(market_bbo("tsc-nfl-buf-lar-1q"), (0.41, 0.42))
         book = {
             "marketData": {
                 "offers": [{"px": {"value": "0.55", "currency": "USD"}, "qty": "3"}],
@@ -177,6 +189,8 @@ class TestPolymarketAuth(unittest.TestCase):
                 "positions": {
                     "tsc-nfl-buf-lar-2026-10-12-1q-1pt5": {
                         "netPositionDecimal": "1",
+                        "cost": {"value": "0.97", "currency": "USD"},
+                        "cashValue": {"value": "0.01", "currency": "USD"},
                         "marketMetadata": {
                             "slug": "tsc-nfl-buf-lar-2026-10-12-1q-1pt5",
                             "title": "Over 1.5 total points in 1st quarter",
@@ -186,7 +200,11 @@ class TestPolymarketAuth(unittest.TestCase):
                 }
             }
         )
-        self.assertEqual(parsed["TSC-NFL-BUF-LAR-2026-10-12-1Q-1PT5"]["net"], 1)
+        hit = parsed["TSC-NFL-BUF-LAR-2026-10-12-1Q-1PT5"]
+        self.assertEqual(hit["net"], 1)
+        self.assertEqual(hit["paid_dollars"], 0.97)
+        self.assertEqual(hit["avg_cents"], 97)
+        self.assertEqual(hit["now_cents"], 98)
         self.assertNotIn("OTHER-MARKET", parsed)
 
     def test_parse_brute_price(self) -> None:

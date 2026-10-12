@@ -1642,6 +1642,8 @@ def format_position_money(
     bid = None
     if quote is not None:
         bid = quote.yes_bid if side == "YES" else quote.no_bid
+    if bid is None:
+        bid = item.get("now_cents")
     now_dollars = None
     if bid is not None and qty > 0:
         now_dollars = qty * int(bid) / 100.0
@@ -1675,6 +1677,8 @@ def format_position_money_colored(
     bid = None
     if quote is not None:
         bid = quote.yes_bid if side == "YES" else quote.no_bid
+    if bid is None:
+        bid = item.get("now_cents")
     now_dollars = None
     if bid is not None and qty > 0:
         now_dollars = qty * int(bid) / 100.0
@@ -1852,8 +1856,19 @@ def _refresh_poly_positions(state: "BrowserState") -> dict[str, dict[str, Any]]:
         out[key] = {
             "net": int(d["net"]),
             "title": str(d.get("title") or ""),
+            "paid_dollars": d.get("paid_dollars"),
+            "avg_cents": d.get("avg_cents"),
+            "now_cents": d.get("now_cents"),
             "source": "polymarket",
         }
+    from sports_engine.venues.polymarket_client import best_contract_bid
+
+    for key, d in out.items():
+        slug = str(raw.get(key, {}).get("slug") or key).lower()
+        side = "YES" if int(d["net"]) > 0 else "NO"
+        bid = best_contract_bid(slug, side)
+        if bid is not None:
+            d["now_cents"] = int(round(bid * 100))
     return out
 
 
@@ -1922,6 +1937,7 @@ def orders_page_items(state: "BrowserState") -> list[dict[str, Any]]:
                 "net": int(net),
                 "paid_dollars": detail.get("paid_dollars"),
                 "avg_cents": detail.get("avg_cents"),
+                "now_cents": detail.get("now_cents"),
             }
         )
         seen.add(ticker)

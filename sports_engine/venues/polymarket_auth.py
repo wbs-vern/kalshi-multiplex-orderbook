@@ -288,6 +288,12 @@ def _qty(value: Any) -> float | None:
         return None
 
 
+def _amount_usd(value: Any) -> float | None:
+    if isinstance(value, dict):
+        value = value.get("value")
+    return _qty(value)
+
+
 def format_poly_fill(raw: Any, want_qty: int) -> str:
     order = _order_blob(raw)
     filled = _qty(order.get("cumQuantity") if order else None)
@@ -410,11 +416,24 @@ def parse_poly_positions(raw: Any) -> dict[str, dict[str, Any]]:
             net = _qty(pos.get("netPosition"))
         if net is None or int(round(net)) == 0:
             continue
+        qty = abs(int(round(net)))
         meta = pos.get("marketMetadata") if isinstance(pos.get("marketMetadata"), dict) else {}
         title = str(meta.get("title") or pos.get("title") or "")
+        paid = _amount_usd(pos.get("cost"))
+        avg_cents = None
+        if paid is not None and qty > 0:
+            avg_cents = int(round(float(paid) / qty * 100.0))
+        now_cents = None
+        cash = _amount_usd(pos.get("cashValue"))
+        if paid is not None and cash is not None and qty > 0:
+            now_cents = int(round((float(paid) + float(cash)) / qty * 100.0))
         out[slug.upper()] = {
             "net": int(round(net)),
             "title": title,
+            "slug": slug,
+            "paid_dollars": paid,
+            "avg_cents": avg_cents,
+            "now_cents": now_cents,
             "source": "polymarket",
         }
     return out
