@@ -245,6 +245,17 @@ def player_last_name(name: str) -> str:
     return bits[-1] if bits else ""
 
 
+def player_sort_name(name: str) -> str:
+    """Ja'Marr Chase Jr. → Chase,Ja'Marr. Always last,first."""
+    parts = _name_tokens_no_suffix(name)
+    if not parts:
+        return ""
+    last = parts[-1]
+    if len(parts) == 1:
+        return last
+    return f"{last},{parts[0]}"
+
+
 def player_last_names(rows: Sequence[Any]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -264,6 +275,23 @@ def player_last_names(rows: Sequence[Any]) -> list[str]:
         if key not in seen:
             seen.add(key)
             out.append(last)
+    return sorted(out, key=str.lower)
+
+
+def player_sort_names(rows: Sequence[Any]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for row in rows:
+        series = row_series(row)
+        if series not in {"KXNFLFIRSTTD", "KXNFLTD", "KXNFLPASSTDS"}:
+            continue
+        label = player_sort_name(player_title_name(row))
+        if not label:
+            continue
+        key = label.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(label)
     return sorted(out, key=str.lower)
 
 
@@ -316,8 +344,24 @@ def floor_equals(row: Any, expected: float) -> bool:
 
 def _name_match(row: Any, name_tokens: Sequence[str]) -> bool:
     name = [p.lower() for p in _name_tokens_no_suffix(player_title_name(row))]
+    if not name or not name_tokens:
+        return False
+    blob = " ".join(str(t) for t in name_tokens)
+    if "," in blob:
+        last, _, first = blob.partition(",")
+        last_q = last.strip().lower().rstrip(".")
+        first_q = first.strip().lower().rstrip(".")
+        if not last_q:
+            return False
+        last_n = name[-1]
+        if not (last_n == last_q or (len(last_q) >= 2 and last_n.startswith(last_q))):
+            return False
+        if not first_q:
+            return True
+        first_n = name[0]
+        return first_n == first_q or first_n.startswith(first_q)
     queries = [q for q in name_tokens if _bare_name_token(q) not in _NAME_SUFFIXES]
-    if not name or not queries:
+    if not queries:
         return False
 
     def ok(q: str) -> bool:
