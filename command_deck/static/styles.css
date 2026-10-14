@@ -315,17 +315,23 @@ html.phone .app, body.phone .app {
 }
 html.phone .chrome, body.phone .chrome {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.28rem;
-  overflow-x: auto;
+  overflow-x: hidden;
   overflow-y: hidden;
   flex: 0 0 auto;
-  -webkit-overflow-scrolling: touch;
 }
 html.phone .chrome > *, body.phone .chrome > * {
   flex: 0 0 auto;
   margin: 0;
+}
+html.phone .chrome > .toolbar,
+html.phone .chrome > .run-opts,
+body.phone .chrome > .toolbar,
+body.phone .chrome > .run-opts {
+  flex: 1 0 100%;
+  width: 100%;
 }
 html.phone .top, body.phone .top {
   flex-direction: row;
@@ -361,9 +367,9 @@ body.phone .toolbar button {
 }
 html.phone #filter, body.phone #filter {
   min-height: 2.15rem;
-  min-width: 6.2rem;
-  width: 7.2rem;
-  flex: 0 0 7.2rem;
+  min-width: 4.5rem;
+  width: auto;
+  flex: 1 1 auto;
   font-size: 0.82rem;
   padding: 0 0.5rem;
 }
