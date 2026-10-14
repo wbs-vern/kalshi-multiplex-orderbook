@@ -3,7 +3,7 @@
 Same phone UI as `command-deck`, wired to `kalshi_broadcast_word_trader.py`.
 
 ```bash
-pip install -e '.[deck]'
+pip install -e .
 python -m command_deck --word-trader          # DEMO default
 python -m command_deck --word-trader --prod   # enables LIVE
 ```

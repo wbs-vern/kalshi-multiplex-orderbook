@@ -13,13 +13,13 @@ dependencies = [
     "websockets>=12",
     "cryptography>=41",
     "kalshi-python-sync>=3.31.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
 ]
 
 [project.optional-dependencies]
 polymarket = ["polymarket-us"]
 deck = [
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.32",
     "httpx>=0.27",
 ]
 
