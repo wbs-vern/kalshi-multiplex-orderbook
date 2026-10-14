@@ -183,11 +183,18 @@ function isPhone() {
   return mobile || (coarse && narrow);
 }
 
+function typingInChrome() {
+  const el = document.activeElement;
+  return Boolean(
+    el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)
+  );
+}
+
 function applyPhone() {
   const on = isPhone();
   document.documentElement.classList.toggle("phone", on);
   document.body.classList.toggle("phone", on);
-  if (term) {
+  if (term && !typingInChrome()) {
     term.options.fontSize = on ? 11 : 13;
     fitTerm();
   }
@@ -498,11 +505,11 @@ function ensureTerm() {
   window.addEventListener("resize", () => fitTerm());
 }
 
-function fitTerm() {
+function fitTerm({ focus = false } = {}) {
   if (!fitAddon) return;
   requestAnimationFrame(() => {
     fitAddon.fit();
-    if (term) term.focus();
+    if (focus && term && !typingInChrome()) term.focus();
   });
 }
 
@@ -511,9 +518,9 @@ function showTermFull(label) {
   const title = document.getElementById("termTitle");
   if (title) title.textContent = label || "trader";
   ensureTerm();
-  fitTerm();
-  setTimeout(fitTerm, 80);
-  setTimeout(fitTerm, 320);
+  fitTerm({ focus: true });
+  setTimeout(() => fitTerm({ focus: true }), 80);
+  setTimeout(() => fitTerm({ focus: true }), 320);
 }
 
 function hideTermFull() {
