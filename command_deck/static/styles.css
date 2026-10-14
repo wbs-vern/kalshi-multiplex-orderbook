@@ -265,6 +265,15 @@ body.term-full .term {
   font-size: 0.82rem;
   letter-spacing: 0.02em;
 }
+#submitRow {
+  flex: 0 0 auto;
+  width: 100%;
+}
+#submitYes {
+  flex: 1;
+  min-height: 3.1rem;
+  width: 100%;
+}
 .letter {
   min-width: 2.8rem;
   min-height: 3.1rem;
@@ -407,14 +416,19 @@ html.phone .game, body.phone .game {
   font-size: 0.82rem;
 }
 html.phone .word-pad, body.phone .word-pad {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-height: 0;
   gap: 0.35rem;
 }
 html.phone .words, body.phone .words {
-  flex: 1 1 auto;
-  max-height: none;
+  flex: 0 1 auto;
+  max-height: 38vh;
   overflow: auto;
+}
+html.phone #submitYes, body.phone #submitYes {
+  min-height: 2.8rem;
+  width: 100%;
+  font-size: 0.95rem;
 }
 html.phone .letter, body.phone .letter {
   min-width: 2.15rem;
