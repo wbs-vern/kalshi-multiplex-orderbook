@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VERSION: 2026-09-23-v50.2-brute-force-yes
+# VERSION: 2026-10-14-v50.3-dump-words
 """
 kalshi_broadcast_word_trader.py
 
@@ -39,6 +39,9 @@ Examples:
 
   # Use a dumped get_markets.py output file for testing/dry run
   ./kalshi_broadcast_word_trader.py --prod --file markets.txt
+
+  # Print one word per line (prod public GET, no keys)
+  ./kalshi_broadcast_word_trader.py kxworldnewsmention-26oct14 --dump-words
 
   # Save a listening transcript for later analysis. Disabled by default.
   ./kalshi_broadcast_word_trader.py --prod KXVANCEMENTION-26MAY15 --transcript --transcript-file listen.txt
@@ -2253,12 +2256,24 @@ def load_current_markets(client: KalshiClient | None, args) -> list[dict]:
     """Load markets from --file or from Kalshi, then apply optional subset filters."""
     if args.file:
         markets = load_markets_from_file(args.file)
+    elif client is None:
+        event_ticker = event_ticker_from_args(args.ticker, args)
+        if event_ticker:
+            markets = fetch_markets_rest_paginated(args, event_ticker=event_ticker)
+        else:
+            markets = fetch_markets_rest_paginated(args, series_ticker=args.ticker)
     else:
-        if client is None:
-            raise RuntimeError("Cannot fetch markets without Kalshi client")
         markets = fetch_active_markets(client, args.ticker, args=args)
 
     return filter_markets_by_ticker_prefix(markets, args)
+
+
+def dump_word_lines(markets: list[dict]) -> list[str]:
+    """One searchable word per market, sorted, for --dump-words."""
+    return [
+        str(market_word(market))
+        for market in sorted(markets, key=lambda m: market_word(m).lower())
+    ]
 
 
 # -----------------------------------------------------------------------------
@@ -6921,7 +6936,12 @@ def run(args) -> int:
     """Create clients, start threads, and coordinate shutdown."""
     setup_runtime_api_helpers(args)
 
-    auth_needed = args.auth_check or (not args.file) or args.live or (args.ws_orderbook and not args.dump_words)
+    auth_needed = (
+        args.auth_check
+        or args.live
+        or ((not args.file) and not args.dump_words)
+        or (args.ws_orderbook and not args.dump_words)
+    )
     if auth_needed:
         resolve_auth_settings(args)
         print_auth_summary(args)
@@ -6939,31 +6959,23 @@ def run(args) -> int:
     refresh_client = None
     order_client = None
 
-    if not args.file:
+    if not args.file and not args.dump_words:
         refresh_client = make_client(args._auth_api_key_id, args._auth_private_key_file, rest_host=args.api_host)
 
     if args.live:
         order_client = make_client(args._auth_api_key_id, args._auth_private_key_file, rest_host=args.api_host)
 
     markets = load_current_markets(refresh_client, args)
+    if args.dump_words:
+        for line in dump_word_lines(markets):
+            print(line)
+        return 0
     if getattr(args, "_full_name_parsed", None):
         safe_print(
             f"Parsed --full-name {args._full_name_parsed}: "
             f"series={args.ticker} event={args.market_event}"
         )
     state = SharedBroadcastState(markets, args=args)
-
-    if args.dump_words:
-        for market in sorted(markets, key=lambda m: market_word(m).lower()):
-            aliases_list = market_trigger_aliases(market)
-            repeated_list = repeated_trigger_preview(market)
-            aliases = ", ".join(aliases_list + repeated_list)
-            print(
-                f"{market_word(market):<40} "
-                f"{market.get('ticker', ''):<36} "
-                f"triggers=[{aliases}]"
-            )
-        return 0
 
     orderbook_manager = None
     args._orderbook_manager = None
@@ -7199,21 +7211,22 @@ def parse_args():
         description="Type-as-you-hear Kalshi mention market trader."
     )
 
-    env = p.add_mutually_exclusive_group(required=True)
+    env = p.add_mutually_exclusive_group(required=False)
     env.add_argument(
         "--demo",
         dest="kalshi_env",
         action="store_const",
         const="demo",
-        help="Use Kalshi demo REST/WS endpoints. Required choice: --demo or --prod.",
+        help="Use Kalshi demo REST/WS endpoints. Required except with --dump-words (defaults to prod).",
     )
     env.add_argument(
         "--prod",
         dest="kalshi_env",
         action="store_const",
         const="prod",
-        help="Use Kalshi production REST/WS endpoints. Required choice: --demo or --prod.",
+        help="Use Kalshi production REST/WS endpoints. Required except with --dump-words (defaults to prod).",
     )
+    p.set_defaults(kalshi_env=None)
 
     p.add_argument(
         "--demo-host-style",
@@ -7234,7 +7247,7 @@ def parse_args():
     p.add_argument(
         "ticker",
         nargs="?",
-        help="Series/event ticker, e.g., KXVANCEMENTION-26MAY15",
+        help="Series or SERIES-EVENT ticker, e.g. KXWORLDNEWSMENTION-26OCT14",
     )
 
     p.add_argument(
@@ -7949,10 +7962,20 @@ def parse_args():
     p.add_argument(
         "--dump-words",
         action="store_true",
-        help="Load markets, print searchable words/tickers, then exit.",
+        help=(
+            "Print one market word per line and exit. Defaults to prod public GET; "
+            "no API keys. SERIES-EVENT positional is enough, e.g. "
+            "kxworldnewsmention-26oct14 --dump-words."
+        ),
     )
 
     args = p.parse_args()
+
+    if args.kalshi_env is None:
+        if args.dump_words:
+            args.kalshi_env = "prod"
+        else:
+            p.error("one of the arguments --demo --prod is required")
 
     if args.kalshi_env == "demo":
         default_api_host = DEMO_REST_HOST if args.demo_host_style == "external" else DEMO_REST_HOST_ALT
@@ -7990,6 +8013,16 @@ def parse_args():
         args._full_name_parsed = f"{full_series}-{full_event}"
     else:
         args._full_name_parsed = None
+        raw_ticker = str(args.ticker or "").strip()
+        if raw_ticker and not args.market_event and "-" in raw_ticker:
+            try:
+                series, event = split_full_market_event_name(raw_ticker)
+            except ValueError:
+                series, event = "", ""
+            if series and event:
+                args.ticker = series
+                args.market_event = event
+                args._full_name_parsed = f"{series}-{event}"
 
     if args.log_file:
         Path(args.log_file).expanduser().parent.mkdir(parents=True, exist_ok=True)
