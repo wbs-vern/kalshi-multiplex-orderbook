@@ -154,9 +154,14 @@ class WordSession:
                 "--prod",
                 "--ws-wait-seconds",
                 "8",
+                "--no-defer-log-writes",
             ]
         )
         setup_runtime_api_helpers(args)
+        for path_name in ("log_file", "api_log_file"):
+            raw = getattr(args, path_name, None)
+            if raw:
+                Path(str(raw)).expanduser().parent.mkdir(parents=True, exist_ok=True)
         try:
             resolve_auth_settings(args)
         except SystemExit as exc:
@@ -286,6 +291,7 @@ class WordSession:
     ) -> dict[str, Any]:
         _ensure_repo_path()
         from kalshi_broadcast_word_trader import (
+            flush_deferred_logs,
             make_client,
             market_word,
             place_order_for_market,
@@ -321,6 +327,7 @@ class WordSession:
             trade_action="buy",
             count_override=count,
         )
+        flush_deferred_logs(args, reason="command-deck-yes")
         filled = details.get("filled_count") if isinstance(details, dict) else None
         quote = self.quote(str(market.get("ticker") or ""))
         return {
@@ -333,6 +340,8 @@ class WordSession:
             "status": str(status or ""),
             "filled_count": filled,
             "book": quote.get("line"),
+            "log_file": getattr(args, "log_file", None),
+            "api_log_file": getattr(args, "api_log_file", None),
             "details": details if isinstance(details, dict) else {},
         }
 
