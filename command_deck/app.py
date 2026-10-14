@@ -13,7 +13,14 @@ from pydantic import BaseModel, Field
 
 from command_deck.catalog import list_games, list_leagues, list_mentions
 from command_deck.jobs import get_job
-from command_deck.mode import WORD, current_mode, live_enabled
+from command_deck.mode import (
+    WORD,
+    brute_default,
+    current_mode,
+    live_enabled,
+    slippage_no_default,
+    slippage_yes_default,
+)
 from command_deck.session import SESSION
 from command_deck.sports import (
     CommandResult,
@@ -143,6 +150,9 @@ def meta() -> dict[str, object]:
         },
         "polymarketEnabled": mode != WORD,
         "live": live_enabled(),
+        "brute_force": brute_default(),
+        "slippage_yes": slippage_yes_default(),
+        "slippage_no": slippage_no_default(),
     }
 
 

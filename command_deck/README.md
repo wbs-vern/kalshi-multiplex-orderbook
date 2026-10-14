@@ -4,8 +4,9 @@ Same phone UI as `command-deck`, wired to `kalshi_broadcast_word_trader.py`.
 
 ```bash
 pip install -e .
-python -m command_deck --word-trader          # DEMO default
-python -m command_deck --word-trader --prod   # enables LIVE
+python -m command_deck --word-trader
+python -m command_deck --word-trader --prod --brute-force
+python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
 ```
 
 Open `http://<host>:18765`. Pick a mention event (e.g. `kxworldnewsmention-26oct14`).

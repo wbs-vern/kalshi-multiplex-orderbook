@@ -55,12 +55,34 @@ def main() -> None:
         action="store_true",
         help="Enable the LIVE button (real --live trades)",
     )
+    parser.add_argument(
+        "--brute-force",
+        action="store_true",
+        help="Turn BRUTE on by default (97c IOC YES)",
+    )
+    parser.add_argument(
+        "--slippage-yes",
+        type=int,
+        default=60,
+        metavar="CENTS",
+        help="Default YES slippage cents in the UI (default 60)",
+    )
+    parser.add_argument(
+        "--slippage-no",
+        type=int,
+        default=60,
+        metavar="CENTS",
+        help="Default NO slippage cents in the UI (default 60)",
+    )
     args = parser.parse_args()
     if args.sports_trader:
         os.environ["COMMAND_DECK_MODE"] = "sports"
     else:
         os.environ["COMMAND_DECK_MODE"] = "word"
     os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
+    os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
+    os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
+    os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
     if args.cmd_line or args.dump_markets:
         if not args.dump_markets:
             parser.error("--cmd-line currently supports --dump-markets")

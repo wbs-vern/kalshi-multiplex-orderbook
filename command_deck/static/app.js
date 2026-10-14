@@ -481,6 +481,15 @@ function wordOptions() {
   return { count_yes, count_no, slippage_yes, slippage_no, brute_force: bruteForce };
 }
 
+function applyTradeDefaults(data) {
+  bruteForce = Boolean(data && data.brute_force);
+  const yes = Number(data && data.slippage_yes);
+  const no = Number(data && data.slippage_no);
+  if (slipYesEl && Number.isFinite(yes)) slipYesEl.value = String(Math.max(0, Math.min(99, yes)));
+  if (slipNoEl && Number.isFinite(no)) slipNoEl.value = String(Math.max(0, Math.min(99, no)));
+  if (slipEl && Number.isFinite(yes)) slipEl.value = String(Math.max(0, Math.min(99, yes)));
+}
+
 function syncBruteUi() {
   if (bruteBtn) bruteBtn.classList.toggle("on", bruteForce);
   if (bruteBtnSports) bruteBtnSports.classList.toggle("on", bruteForce);
@@ -691,6 +700,7 @@ async function boot() {
     const res = await fetch("/api/meta");
     const data = await res.json();
     applyMode(data.mode || "sports", data.live);
+    applyTradeDefaults(data);
   } catch {
     applyMode("sports", false);
   }

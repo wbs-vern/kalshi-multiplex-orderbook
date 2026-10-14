@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from command_deck.mention import filter_words, next_letters, repeat_need
+from command_deck.mode import brute_default, slippage_no_default, slippage_yes_default
 from command_deck.word import word_argv
 
 
@@ -33,6 +34,18 @@ class TestLetterPad(unittest.TestCase):
         self.assertEqual(repeat_need("Trump"), 1)
         self.assertEqual(repeat_need("Trump (5+ times)"), 5)
         self.assertEqual(repeat_need("AI / Artificial Intelligence (3+ times)"), 3)
+
+    def test_cli_trade_defaults_from_env(self) -> None:
+        os.environ["COMMAND_DECK_BRUTE"] = "1"
+        os.environ["COMMAND_DECK_SLIPPAGE_YES"] = "12"
+        os.environ["COMMAND_DECK_SLIPPAGE_NO"] = "7"
+        self.assertTrue(brute_default())
+        self.assertEqual(slippage_yes_default(), 12)
+        self.assertEqual(slippage_no_default(), 7)
+        os.environ["COMMAND_DECK_BRUTE"] = "0"
+        os.environ["COMMAND_DECK_SLIPPAGE_YES"] = "60"
+        os.environ["COMMAND_DECK_SLIPPAGE_NO"] = "60"
+        self.assertFalse(brute_default())
 
     def test_word_argv_count_defaults_to_one(self) -> None:
         demo = word_argv("kxworldnewsmention-26oct14", live=False)
