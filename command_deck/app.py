@@ -24,7 +24,7 @@ from command_deck.sports import (
     parse_backends,
     slug_csv,
 )
-from command_deck.mention import buy_yes, filter_words, load_event_words, next_letters
+from command_deck.mention import SESSION, buy_yes, filter_words, load_event_words, next_letters
 from command_deck.word import cmd_adv_path, word_argv
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -214,7 +214,27 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
         "letters": next_letters(words, prefix),
         "words": filtered,
         "count": len(filtered),
+        "ws_ready": SESSION.ws_ready,
+        "ws_total": SESSION.ws_total,
+        "ws_error": SESSION.ws_error,
     }
+
+
+@app.get("/api/mentions/{market}/quote")
+def mention_quote(market: str, ticker: str) -> dict[str, object]:
+    try:
+        name = market.strip().lower()
+        if SESSION.event_id != name:
+            load_event_words(name)
+        return SESSION.quote(ticker)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/word/stop")
+def word_stop() -> dict[str, object]:
+    SESSION.stop()
+    return {"ok": True, "running": False}
 
 
 @app.post("/api/word/buy")

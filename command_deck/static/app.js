@@ -44,6 +44,8 @@ let liveMode = false;
 let wordPrefix = "";
 let wordRows = [];
 let pendingWord = null;
+let quoteTimer = 0;
+let submitting = false;
 const venues = { kalshi: true, polymarket: true };
 let termWs = null;
 let term = null;
@@ -691,12 +693,40 @@ function setOrderStatus(text) {
   termLog(text);
 }
 
+function stopQuotePoll() {
+  if (quoteTimer) clearInterval(quoteTimer);
+  quoteTimer = 0;
+}
+
+async function refreshQuote() {
+  if (submitting || !selected || !pendingWord) return;
+  try {
+    const res = await fetch(
+      "/api/mentions/" + encodeURIComponent(selected.id)
+      + "/quote?ticker=" + encodeURIComponent(pendingWord.ticker)
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "quote failed");
+    if (orderStatus) orderStatus.textContent = data.line;
+  } catch (err) {
+    if (orderStatus) orderStatus.textContent = "! " + String(err);
+  }
+}
+
+function startQuotePoll() {
+  if (quoteTimer) return;
+  refreshQuote();
+  quoteTimer = setInterval(refreshQuote, 500);
+}
+
 function closeWordPad() {
+  stopQuotePoll();
   document.body.classList.remove("words-open");
   if (wordPad) wordPad.hidden = true;
   wordPrefix = "";
   wordRows = [];
   pendingWord = null;
+  fetch("/api/word/stop", { method: "POST" }).catch(() => {});
 }
 
 function showWordPad() {
@@ -763,6 +793,8 @@ function renderWordPad() {
   if (submitYes && pendingWord) {
     submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
   }
+  if (pendingWord) startQuotePoll();
+  else stopQuotePoll();
 }
 
 async function loadWords(game) {
@@ -779,7 +811,9 @@ async function loadWords(game) {
     if (!res.ok) throw new Error(data.detail || "words failed");
     wordRows = data.words || [];
     renderWordPad();
-    setOrderStatus(wordRows.length + " words · tap a letter or a word");
+    const ws = "WS " + (data.ws_ready ?? "?") + "/" + (data.ws_total ?? "?");
+    const err = data.ws_error ? (" · " + data.ws_error) : "";
+    setOrderStatus(wordRows.length + " words · " + ws + err + " · tap a letter or a word");
   } catch (err) {
     setOrderStatus("! " + String(err));
   }
@@ -807,6 +841,7 @@ if (submitYes) {
     if (!selected || !pendingWord) return;
     const opts = wordOptions();
     submitYes.disabled = true;
+    submitting = true;
     setOrderStatus(
       (liveMode ? "LIVE " : "DEMO ") + "BUY YES " + pendingWord.word
       + " x" + opts.count_yes
@@ -831,10 +866,12 @@ if (submitYes) {
       setOrderStatus(
         (data.live ? "LIVE " : "DEMO ") + data.status
         + "\nfilled " + fill + " / " + data.count
+        + (data.book ? ("\n" + data.book) : "")
       );
     } catch (err) {
       setOrderStatus("! " + String(err));
     } finally {
+      submitting = false;
       submitYes.disabled = false;
     }
   });
