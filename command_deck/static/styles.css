@@ -291,6 +291,151 @@ button.league:disabled,
   cursor: not-allowed;
 }
 
+html.phone, body.phone { height: 100%; }
+html.phone body, body.phone {
+  height: 100dvh;
+  overflow: hidden;
+}
+html.phone .app, body.phone .app {
+  height: 100dvh;
+  max-width: none;
+  padding: 0.4rem;
+  padding-top: calc(0.4rem + env(safe-area-inset-top));
+  padding-bottom: calc(0.35rem + env(safe-area-inset-bottom));
+  gap: 0.35rem;
+}
+html.phone .chrome, body.phone .chrome {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.28rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex: 0 0 auto;
+  -webkit-overflow-scrolling: touch;
+}
+html.phone .chrome > *, body.phone .chrome > * {
+  flex: 0 0 auto;
+  margin: 0;
+}
+html.phone .top, body.phone .top {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
+}
+html.phone h1, body.phone h1 { display: none; }
+html.phone .status,
+html.phone .active,
+body.phone .status,
+body.phone .active {
+  margin: 0;
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+html.phone .leagues,
+html.phone .toolbar,
+html.phone .run-opts,
+body.phone .leagues,
+body.phone .toolbar,
+body.phone .run-opts {
+  flex-wrap: nowrap;
+  gap: 0.28rem;
+}
+html.phone .league,
+html.phone .toolbar button,
+body.phone .league,
+body.phone .toolbar button {
+  min-height: 2.15rem;
+  padding: 0 0.55rem;
+  font-size: 0.78rem;
+  border-radius: 0.55rem;
+}
+html.phone #filter, body.phone #filter {
+  min-height: 2.15rem;
+  min-width: 6.2rem;
+  width: 7.2rem;
+  flex: 0 0 7.2rem;
+  font-size: 0.82rem;
+  padding: 0 0.5rem;
+}
+html.phone .run-opts .opt, body.phone .run-opts .opt {
+  font-size: 0.7rem;
+  gap: 0.2rem;
+  white-space: nowrap;
+}
+html.phone #count,
+html.phone #slippage,
+html.phone #countYes,
+html.phone #slipYes,
+html.phone #countNo,
+html.phone #slipNo,
+body.phone #count,
+body.phone #slippage,
+body.phone #countYes,
+body.phone #slipYes,
+body.phone #countNo,
+body.phone #slipNo {
+  width: 2.7rem;
+  min-height: 2.15rem;
+  font-size: 0.82rem;
+  padding: 0 0.3rem;
+}
+html.phone.mode-word #leagues,
+html.phone.mode-word #venues,
+body.phone.mode-word #leagues,
+body.phone.mode-word #venues { display: none; }
+html.phone .term-wrap, body.phone .term-wrap {
+  flex: 0 0 auto;
+  min-height: 5.2rem;
+  max-height: 16vh;
+  padding: 0.25rem;
+  border-radius: 0.7rem;
+}
+html.phone .term, body.phone .term {
+  min-height: 4.6rem;
+  max-height: 14vh;
+  padding: 0.2rem;
+}
+html.phone .games, body.phone .games {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+html.phone .game, body.phone .game {
+  min-width: 8.5rem;
+  padding: 0.45rem 0.55rem;
+  font-size: 0.82rem;
+}
+html.phone .word-pad, body.phone .word-pad {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0.35rem;
+}
+html.phone .words, body.phone .words {
+  flex: 1 1 auto;
+  max-height: none;
+  overflow: auto;
+}
+html.phone .letter, body.phone .letter {
+  min-width: 2.15rem;
+  min-height: 2.15rem;
+  font-size: 0.9rem;
+}
+html.phone .words button, body.phone .words button {
+  min-height: 1.9rem;
+  font-size: 0.75rem;
+  padding: 0 0.5rem;
+}
+html.phone .order-status, body.phone .order-status {
+  min-height: 2.6rem;
+  max-height: 11vh;
+  font-size: 0.7rem;
+  padding: 0.35rem 0.45rem;
+}
+html.phone .word-pad .toolbar button, body.phone .word-pad .toolbar button {
+  min-height: 2.15rem;
+}
+
 @media (max-width: 800px) {
-  .top { flex-direction: column; align-items: flex-start; }
+  .top { flex-direction: row; align-items: center; }
 }

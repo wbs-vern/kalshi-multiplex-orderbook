@@ -175,10 +175,29 @@ function renderVenues() {
   }
 }
 
+function isPhone() {
+  const ua = navigator.userAgent || "";
+  const mobile = /Android|iPhone|iPod|iPad|Mobile/i.test(ua);
+  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  const narrow = window.matchMedia("(max-width: 900px)").matches;
+  return mobile || (coarse && narrow);
+}
+
+function applyPhone() {
+  const on = isPhone();
+  document.documentElement.classList.toggle("phone", on);
+  document.body.classList.toggle("phone", on);
+  if (term) {
+    term.options.fontSize = on ? 11 : 13;
+    fitTerm();
+  }
+}
+
 function applyMode(mode, live) {
   MODE = mode === "word" ? "word" : "sports";
   LIVE_OK = Boolean(live);
   document.body.classList.toggle("mode-word", MODE === "word");
+  document.documentElement.classList.toggle("mode-word", MODE === "word");
   for (const el of document.querySelectorAll(".word-only")) el.hidden = MODE !== "word";
   for (const el of document.querySelectorAll(".sports-only")) el.hidden = MODE === "word";
   const startBtn = document.getElementById("startBtn");
@@ -466,7 +485,7 @@ function ensureTerm() {
   if (term || typeof Terminal === "undefined") return;
   term = new Terminal({
     convertEol: true,
-    fontSize: 13,
+    fontSize: isPhone() ? 11 : 13,
     theme: { background: "#0a101c", foreground: "#eef3ff" },
   });
   fitAddon = new FitAddon.FitAddon();
@@ -655,7 +674,11 @@ filterEl.addEventListener("input", () => {
   }, 180);
 });
 
+applyPhone();
+window.addEventListener("resize", applyPhone);
+
 async function boot() {
+  applyPhone();
   try {
     const res = await fetch("/api/meta");
     const data = await res.json();
