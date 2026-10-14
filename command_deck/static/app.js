@@ -46,6 +46,7 @@ let wordRows = [];
 let pendingWord = null;
 let quoteTimer = 0;
 let submitting = false;
+let heardByTicker = {};
 const venues = { kalshi: true, polymarket: true };
 let termWs = null;
 let term = null;
@@ -737,7 +738,12 @@ async function refreshQuote() {
     );
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "quote failed");
-    if (orderStatus) orderStatus.textContent = data.line;
+    if (orderStatus) {
+      const extra = pendingWord && rowNeed(pendingWord) >= 2
+        ? (pendingWord.word + " " + rowHeard(pendingWord) + "/" + rowNeed(pendingWord) + "\n")
+        : "";
+      orderStatus.textContent = extra + data.line;
+    }
   } catch (err) {
     if (orderStatus) orderStatus.textContent = "! " + String(err);
   }
@@ -756,6 +762,7 @@ function closeWordPad() {
   wordPrefix = "";
   wordRows = [];
   pendingWord = null;
+  heardByTicker = {};
   fetch("/api/word/stop", { method: "POST" }).catch(() => {});
 }
 
@@ -768,6 +775,21 @@ function filteredRows() {
   const needle = wordPrefix.toLowerCase();
   if (!needle) return wordRows;
   return wordRows.filter((row) => row.word.toLowerCase().startsWith(needle));
+}
+
+function rowNeed(row) {
+  return Math.max(1, Number(row && row.need) || 1);
+}
+
+function rowHeard(row) {
+  if (!row || !row.ticker) return 0;
+  return heardByTicker[row.ticker] || 0;
+}
+
+function rowLabel(row) {
+  const need = rowNeed(row);
+  if (need < 2) return row.word;
+  return row.word + "  " + rowHeard(row) + "/" + need;
 }
 
 function nextLetterButtons(rows) {
@@ -811,7 +833,7 @@ function renderWordPad() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
-      btn.textContent = row.word;
+      btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
         pendingWord = row;
         renderWordPad();
@@ -821,7 +843,13 @@ function renderWordPad() {
   }
   if (submitRow) submitRow.hidden = !pendingWord;
   if (submitYes && pendingWord) {
-    submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
+    const need = rowNeed(pendingWord);
+    const heard = rowHeard(pendingWord);
+    if (need >= 2 && heard < need) {
+      submitYes.textContent = "YES · " + heard + "/" + need;
+    } else {
+      submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
+    }
   }
   if (pendingWord) startQuotePoll();
   else stopQuotePoll();
@@ -833,6 +861,7 @@ async function loadWords(game) {
   wordPrefix = "";
   pendingWord = null;
   wordRows = [];
+  heardByTicker = {};
   renderWordPad();
   setOrderStatus("loading words for " + game.id + " …");
   try {
@@ -870,6 +899,18 @@ if (document.getElementById("letterClear")) {
 if (submitYes) {
   submitYes.addEventListener("click", async () => {
     if (!selected || !pendingWord) return;
+    const need = rowNeed(pendingWord);
+    const heard = rowHeard(pendingWord) + 1;
+    heardByTicker[pendingWord.ticker] = heard;
+    renderWordPad();
+    if (need >= 2 && heard < need) {
+      setOrderStatus(pendingWord.word + " " + heard + "/" + need + " — tap YES on each mention");
+      return;
+    }
+    if (need >= 2 && heard > need) {
+      setOrderStatus(pendingWord.word + " already " + need + "/" + need);
+      return;
+    }
     const opts = wordOptions();
     submitYes.disabled = true;
     submitting = true;

@@ -7,7 +7,7 @@ import os
 import unittest
 from unittest import mock
 
-from command_deck.mention import filter_words, next_letters
+from command_deck.mention import filter_words, next_letters, repeat_need
 from command_deck.word import word_argv
 
 
@@ -28,6 +28,11 @@ class TestLetterPad(unittest.TestCase):
         self.assertEqual(next_letters(WORDS, "N"), ["A", "E"])
         self.assertEqual(filter_words(WORDS, "N"), ["NATO", "Netanyahu"])
         self.assertEqual(filter_words(WORDS, "Ne"), ["Netanyahu"])
+
+    def test_repeat_need_parses_n_plus_times(self) -> None:
+        self.assertEqual(repeat_need("Trump"), 1)
+        self.assertEqual(repeat_need("Trump (5+ times)"), 5)
+        self.assertEqual(repeat_need("AI / Artificial Intelligence (3+ times)"), 3)
 
     def test_word_argv_count_defaults_to_one(self) -> None:
         demo = word_argv("kxworldnewsmention-26oct14", live=False)

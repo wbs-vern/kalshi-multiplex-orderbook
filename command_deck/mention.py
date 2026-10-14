@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from pathlib import Path
@@ -42,6 +43,21 @@ def filter_words(words: list[str], prefix: str) -> list[str]:
     if not needle:
         return list(words)
     return [w for w in words if str(w).lower().startswith(needle)]
+
+
+_TIMES_RE = re.compile(
+    r"\(\s*(?P<count>\d+)\s*\+\s*times?\s*\)?\s*$",
+    flags=re.IGNORECASE,
+)
+
+
+def repeat_need(word: str) -> int:
+    """Required hits for 'Trump (5+ times)'; 1 otherwise."""
+    match = _TIMES_RE.search(str(word or "").strip())
+    if not match:
+        return 1
+    need = int(match.group("count"))
+    return need if need >= 2 else 1
 
 
 def _parse_trader_argv(argv: list[str]):
@@ -125,6 +141,7 @@ class WordSession:
             load_current_markets,
             load_ws_private_key,
             market_word,
+            repeated_times_trigger_aliases,
             resolve_auth_settings,
             setup_runtime_api_helpers,
             wait_for_ws_snapshots,
@@ -165,7 +182,9 @@ class WordSession:
             if not word or not key or key in seen:
                 continue
             seen.add(key)
-            rows.append({"word": word, "ticker": ticker})
+            aliases = repeated_times_trigger_aliases(market)
+            need = max((n for _alias, n in aliases), default=repeat_need(word))
+            rows.append({"word": word, "ticker": ticker, "need": int(need)})
             by_ticker[key] = market
         rows.sort(key=lambda row: row["word"].lower())
 
