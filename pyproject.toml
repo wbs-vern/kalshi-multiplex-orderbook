@@ -17,6 +17,17 @@ dependencies = [
 
 [project.optional-dependencies]
 polymarket = ["polymarket-us"]
+deck = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+command-deck = "command_deck.__main__:main"
 
 [tool.setuptools]
-packages = ["kx_orderbooks"]
+packages = ["kx_orderbooks", "command_deck"]
+
+[tool.setuptools.package-data]
+command_deck = ["static/*"]

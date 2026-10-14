@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import asyncio
+import platform
+import socket
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from command_deck.catalog import list_games, list_leagues, list_mentions
+from command_deck.jobs import get_job
+from command_deck.mode import WORD, current_mode, live_enabled
+from command_deck.session import SESSION
+from command_deck.sports import (
+    CommandResult,
+    SPORTS_PROJECT,
+    SportsError,
+    browse_argv,
+    dispatch_sports,
+    parse_backends,
+    slug_csv,
+)
+from command_deck.mention import buy_yes, filter_words, load_event_words, next_letters
+from command_deck.word import cmd_adv_path, word_argv
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+DEFAULT_PROJECT = "system"
+KNOWN_PROJECTS = {"system", SPORTS_PROJECT}
+
+app = FastAPI(title="CommandDeck", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class CommandRequest(BaseModel):
+    project: str | None = Field(default=None, max_length=64)
+    command: str = Field(min_length=1, max_length=160)
+
+
+class CommandResponse(BaseModel):
+    ok: bool
+    output: str
+    project: str
+    command: str
+    job_id: str | None = None
+
+
+class StartRequest(BaseModel):
+    game: str = Field(min_length=4, max_length=80)
+    count: int = 10
+    brute_force: bool = False
+    slippage: int = 10
+    backends: str = "kalshi,polymarket"
+
+
+class WordStartRequest(BaseModel):
+    market: str = Field(min_length=4, max_length=80)
+    live: bool = False
+    brute_force: bool = False
+    count_yes: int = 1
+    count_no: int = 1
+    slippage_yes: int = 60
+    slippage_no: int = 60
+
+
+class WordBuyRequest(BaseModel):
+    market: str = Field(min_length=4, max_length=80)
+    ticker: str = Field(min_length=4, max_length=80)
+    live: bool = False
+    brute_force: bool = False
+    count_yes: int = 1
+    slippage_yes: int = 60
+
+
+def parse_command(project: str | None, command: str) -> tuple[str, str]:
+    raw = " ".join(command.strip().split())
+    if not raw:
+        raise ValueError("empty command")
+    if project and project.strip():
+        return project.strip().lower(), raw.lower()
+    lowered = raw.lower()
+    if lowered in KNOWN_PROJECTS:
+        return lowered, "help"
+    parts = raw.split()
+    if len(parts) >= 2 and parts[0].lower() in KNOWN_PROJECTS:
+        return parts[0].lower(), " ".join(parts[1:]).lower()
+    return DEFAULT_PROJECT, lowered
+
+
+def handle_ping() -> str:
+    return "pong"
+
+
+def handle_status() -> str:
+    return f"{socket.gethostname()} online\npython {platform.python_version()}"
+
+
+def handle_time() -> str:
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def handle_uptime() -> str:
+    text = Path("/proc/uptime").read_text().split()[0]
+    secs = int(float(text))
+    hours, rem = divmod(secs, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f"up {hours}h {minutes}m {seconds}s"
+
+
+def handle_help() -> str:
+    return (
+        "allowlisted commands (not a shell)\n"
+        "system: ping, status, time, uptime, help\n"
+        "sports: help, status, cache <game-id>, list <game-id>, play <game-id> <shorthand>\n"
+        "examples: sports cache kxnhlgame-26oct01flasj"
+    )
+
+
+SYSTEM_HANDLERS = {
+    "ping": handle_ping,
+    "status": handle_status,
+    "time": handle_time,
+    "uptime": handle_uptime,
+    "help": handle_help,
+}
+
+
+@app.get("/api/health")
+def health() -> dict[str, object]:
+    return {"ok": True, "service": "command-deck", "mode": current_mode()}
+
+
+@app.get("/api/meta")
+def meta() -> dict[str, object]:
+    mode = current_mode()
+    return {
+        "mode": mode,
+        "venues": {
+            "kalshi": True,
+            "polymarket": mode != WORD,
+        },
+        "polymarketEnabled": mode != WORD,
+        "live": live_enabled(),
+    }
+
+
+@app.post("/api/command", response_model=CommandResponse)
+def run_command(req: CommandRequest) -> CommandResponse:
+    try:
+        project, command = parse_command(req.project, req.command)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        result = dispatch(project, command)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CommandResponse(
+        ok=True,
+        output=result.output,
+        project=project,
+        command=command,
+        job_id=result.job_id,
+    )
+
+
+def dispatch(project: str, command: str) -> CommandResult:
+    if project == "system":
+        handler = SYSTEM_HANDLERS.get(command)
+        if handler is None:
+            raise HTTPException(status_code=400, detail="unknown command")
+        return CommandResult(handler())
+    if project == SPORTS_PROJECT:
+        return dispatch_sports(command)
+    raise HTTPException(status_code=400, detail="unknown command")
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str) -> dict[str, str | None]:
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return job.as_dict()
+
+
+@app.get("/api/sports/leagues")
+def sports_leagues() -> dict[str, object]:
+    return {"leagues": list_leagues()}
+
+
+@app.get("/api/sports/games")
+def sports_games(league: str = "nhl", q: str = "") -> dict[str, object]:
+    try:
+        games = list_games(league, q)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"league": league, "games": games}
+
+
+@app.get("/api/mentions/{market}/words")
+def mention_words(market: str, prefix: str = "") -> dict[str, object]:
+    try:
+        rows = load_event_words(market)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    words = [row["word"] for row in rows]
+    kept = filter_words(words, prefix)
+    keep_set = {item.lower() for item in kept}
+    filtered = [row for row in rows if row["word"].lower() in keep_set]
+    return {
+        "market": market.strip().lower(),
+        "prefix": prefix,
+        "letters": next_letters(words, prefix),
+        "words": filtered,
+        "count": len(filtered),
+    }
+
+
+@app.post("/api/word/buy")
+def word_buy(req: WordBuyRequest) -> dict[str, object]:
+    if req.live and not live_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="LIVE requires command-deck --prod",
+        )
+    try:
+        result = buy_yes(
+            req.market,
+            req.ticker,
+            live=req.live,
+            brute_force=req.brute_force,
+            count_yes=req.count_yes,
+            slippage_yes=req.slippage_yes,
+        )
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result
+
+
+@app.get("/api/mentions")
+def mentions(q: str = "") -> dict[str, object]:
+    try:
+        result = list_mentions(q)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"league": "mentions", **result}
+
+
+@app.post("/api/word/start")
+def word_start(req: WordStartRequest) -> dict[str, object]:
+    if req.live and not live_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="LIVE requires command-deck --prod",
+        )
+    try:
+        flags = word_argv(
+            req.market,
+            live=req.live,
+            brute_force=req.brute_force,
+            count_yes=req.count_yes,
+            count_no=req.count_no,
+            slippage_yes=req.slippage_yes,
+            slippage_no=req.slippage_no,
+        )
+        binary = cmd_adv_path()
+        argv = [str(binary), *flags]
+        SESSION.start_argv(
+            argv,
+            req.market.strip().lower(),
+            cwd=str(binary.parent),
+            allow_live=bool(req.live),
+        )
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "argv": flags,
+        "market": req.market.strip().lower(),
+        "live": bool(req.live),
+        "backends": "kalshi",
+    }
+
+
+@app.get("/api/sports/session")
+def sports_session() -> dict[str, object]:
+    return SESSION.status()
+
+
+@app.post("/api/sports/start")
+def sports_start(req: StartRequest) -> dict[str, object]:
+    try:
+        names = parse_backends(req.backends)
+        args = browse_argv(
+            req.game,
+            count=req.count,
+            brute_force=req.brute_force,
+            slippage=req.slippage,
+            backends=names,
+        )
+        argv = SESSION.start(args, req.game.strip().lower())
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    game = req.game.strip().lower()
+    names = parse_backends(req.backends)
+    return {
+        "ok": True,
+        "argv": argv[2:],
+        "game": game,
+        "slugs": slug_csv(game, names),
+        "backends": ",".join(names),
+    }
+
+
+@app.post("/api/sports/stop")
+def sports_stop() -> dict[str, object]:
+    SESSION.stop()
+    return {"ok": True, "running": False}
+
+
+@app.websocket("/api/sports/term")
+async def sports_term(ws: WebSocket) -> None:
+    await ws.accept()
+    cursor = 0
+
+    async def pump_out() -> None:
+        nonlocal cursor
+        while True:
+            cursor, blob = await asyncio.to_thread(SESSION.wait_chunk, cursor, 0.4)
+            if blob:
+                await ws.send_bytes(blob)
+            elif not SESSION.running():
+                await ws.send_text("[session ended]\n")
+                break
+
+    async def pump_in() -> None:
+        while True:
+            message = await ws.receive_text()
+            SESSION.write(message)
+
+    try:
+        await asyncio.gather(pump_out(), pump_in())
+    except (WebSocketDisconnect, SportsError):
+        return
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class NoCacheStaticFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+app.mount("/static", NoCacheStaticFiles(directory=STATIC_DIR), name="static")
