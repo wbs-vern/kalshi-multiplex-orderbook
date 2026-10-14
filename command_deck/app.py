@@ -217,6 +217,7 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
         "ws_ready": SESSION.ws_ready,
         "ws_total": SESSION.ws_total,
         "ws_error": SESSION.ws_error,
+        "auth": SESSION.auth_line,
     }
 
 

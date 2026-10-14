@@ -812,8 +812,9 @@ async function loadWords(game) {
     wordRows = data.words || [];
     renderWordPad();
     const ws = "WS " + (data.ws_ready ?? "?") + "/" + (data.ws_total ?? "?");
+    const auth = data.auth ? (" · " + data.auth) : "";
     const err = data.ws_error ? (" · " + data.ws_error) : "";
-    setOrderStatus(wordRows.length + " words · " + ws + err + " · tap a letter or a word");
+    setOrderStatus(wordRows.length + " words · " + ws + auth + err + " · tap a letter or a word");
   } catch (err) {
     setOrderStatus("! " + String(err));
   }

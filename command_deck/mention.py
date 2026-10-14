@@ -89,6 +89,7 @@ class WordSession:
         self.ws_ready = 0
         self.ws_total = 0
         self.ws_error = ""
+        self.auth_line = ""
 
     def stop(self) -> None:
         with self.lock:
@@ -102,6 +103,7 @@ class WordSession:
             self.ws_ready = 0
             self.ws_total = 0
             self.ws_error = ""
+            self.auth_line = ""
             if args is not None:
                 setattr(args, "_orderbook_manager", None)
         if manager is not None:
@@ -129,13 +131,25 @@ class WordSession:
         )
 
         args = _parse_trader_argv(
-            ["kalshi_broadcast_word_trader.py", name, "--prod"]
+            [
+                "kalshi_broadcast_word_trader.py",
+                name,
+                "--prod",
+                "--ws-wait-seconds",
+                "8",
+            ]
         )
         setup_runtime_api_helpers(args)
         try:
             resolve_auth_settings(args)
         except SystemExit as exc:
             raise SportsError(str(exc) or "Kalshi auth failed") from exc
+        auth_line = (
+            f"{args.kalshi_env} "
+            f"{getattr(args, '_auth_config_dir', '')} "
+            f"key={getattr(args, '_auth_api_key_hint', '?')} "
+            f"src={getattr(args, '_auth_api_key_env', '?')}"
+        ).strip()
         try:
             markets = load_current_markets(None, args)
         except Exception as exc:  # noqa: BLE001
@@ -176,7 +190,7 @@ class WordSession:
                 args._orderbook_manager = manager
                 manager.start()
                 ws_ready = wait_for_ws_snapshots(
-                    manager, tickers, float(getattr(args, "ws_wait_seconds", 3.0) or 3.0)
+                    manager, tickers, float(getattr(args, "ws_wait_seconds", 8.0) or 8.0)
                 )
             except Exception as exc:  # noqa: BLE001
                 ws_error = str(exc)
@@ -194,7 +208,21 @@ class WordSession:
             self.ws_ready = int(ws_ready)
             self.ws_total = len(tickers)
             self.ws_error = ws_error
+            self.auth_line = auth_line
         return list(rows)
+
+    def _refresh_ws_ready(self, args) -> int:
+        manager = getattr(args, "_orderbook_manager", None)
+        tickers = getattr(args, "_ws_market_tickers", None) or []
+        if manager is None:
+            return 0
+        ready = 0
+        for ticker in tickers:
+            view = manager.get_view(ticker)
+            if view is not None and getattr(view, "ready", False):
+                ready += 1
+        self.ws_ready = ready
+        return ready
 
     def quote(self, ticker: str) -> dict[str, Any]:
         _ensure_repo_path()
@@ -203,16 +231,20 @@ class WordSession:
         with self.lock:
             market = self.markets.get(str(ticker or "").strip().upper())
             args = self.args
-            ws_ready = self.ws_ready
             ws_total = self.ws_total
             ws_error = self.ws_error
+            auth_line = self.auth_line
         if market is None or args is None:
             raise SportsError("pick a mention market first")
+        ws_ready = self._refresh_ws_ready(args)
         quote = latest_quote_for_market(args, market)
         word = str(market_word(market) or "")
         line = f"{word} [{market.get('ticker')}] | {_plain_book_line(quote, args)}"
+        if auth_line:
+            line += f" | {auth_line}"
         if ws_error:
             line += f" | ws_error={ws_error}"
+        line += f" | WS {ws_ready}/{ws_total}"
         return {
             "word": word,
             "ticker": market.get("ticker"),
@@ -221,6 +253,7 @@ class WordSession:
             "ws_ready": ws_ready,
             "ws_total": ws_total,
             "ws_error": ws_error,
+            "auth": auth_line,
         }
 
     def buy_yes(
