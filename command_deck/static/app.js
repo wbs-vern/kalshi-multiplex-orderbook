@@ -1,0 +1,960 @@
+const statusEl = document.getElementById("status");
+const activeEl = document.getElementById("active");
+const leaguesEl = document.getElementById("leagues");
+const venuesEl = document.getElementById("venues");
+const gamesEl = document.getElementById("games");
+const filterEl = document.getElementById("filter");
+
+const LEAGUES = [
+  ["nhl", "NHL"],
+  ["nba", "NBA"],
+  ["nfl", "NFL"],
+  ["ncaaf", "CFB"],
+  ["ncaab", "CBB"],
+];
+
+let league = "nhl";
+let selected = null;
+let started = null;
+let games = [];
+let favesOnly = false;
+const catalogByLeague = {};
+const FAV_KEY = "command-deck-favorites";
+const seenJobs = new Set();
+const starBtn = document.getElementById("starBtn");
+const favesBtn = document.getElementById("favesBtn");
+const favoritesEl = document.getElementById("favorites");
+const bruteBtn = document.getElementById("bruteBtn");
+const bruteBtnSports = document.getElementById("bruteBtnSports");
+const countEl = document.getElementById("count");
+const slipEl = document.getElementById("slippage");
+const slipWrap = document.getElementById("slipWrap");
+const countYesEl = document.getElementById("countYes");
+const countNoEl = document.getElementById("countNo");
+const slipYesEl = document.getElementById("slipYes");
+const slipNoEl = document.getElementById("slipNo");
+const slipYesWrap = document.getElementById("slipYesWrap");
+const slipNoWrap = document.getElementById("slipNoWrap");
+const demoBtn = document.getElementById("demoBtn");
+const stopBtn = document.getElementById("stopBtn");
+let bruteForce = false;
+let MODE = "sports";
+let LIVE_OK = false;
+let liveMode = false;
+let wordPrefix = "";
+let wordRows = [];
+let pendingWord = null;
+let quoteTimer = 0;
+let submitting = false;
+let heardByTicker = {};
+const venues = { kalshi: true, polymarket: true };
+let termWs = null;
+let term = null;
+let fitAddon = null;
+
+function termLog(line) {
+  ensureTerm();
+  const text = String(line);
+  if (term) {
+    for (const part of text.split("\n")) term.writeln(part);
+    return;
+  }
+  const el = document.getElementById("term");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + text;
+}
+
+function setStatus(ok, text) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle("ok", ok);
+  statusEl.classList.toggle("bad", !ok);
+}
+
+function setActive() {
+  if (started) {
+    activeEl.textContent = "live: " + started;
+    activeEl.classList.add("on");
+  } else if (selected) {
+    activeEl.textContent = "selected: " + gameSlugs(selected);
+    activeEl.classList.remove("on");
+  } else {
+    activeEl.textContent = "no game selected";
+    activeEl.classList.remove("on");
+  }
+}
+
+function readStoredFavs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAV_KEY) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+let favMap = readStoredFavs();
+
+function leagueFavs() {
+  const list = favMap[league];
+  return Array.isArray(list) ? list : [];
+}
+
+function setLeagueFavs(list) {
+  favMap = { ...favMap, [league]: list };
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify(favMap));
+  } catch {
+    /* memory map still works for this page */
+  }
+}
+
+function currentFilter() {
+  return filterEl.value.trim().toLowerCase();
+}
+
+function gameHay(game) {
+  return `${game.id} ${game.title} ${game.subtitle} ${game.polymarket || ""}`.toLowerCase();
+}
+
+function selectedBackends() {
+  const names = [];
+  if (venues.kalshi) names.push("kalshi");
+  if (venues.polymarket) names.push("polymarket");
+  return names.length ? names : ["kalshi", "polymarket"];
+}
+
+function backendsCsv() {
+  return selectedBackends().join(",");
+}
+
+function gameSlugs(game) {
+  if (!game) return "";
+  const parts = [];
+  if (venues.kalshi) parts.push(game.kalshi || game.id);
+  if (venues.polymarket && game.polymarket) parts.push(game.polymarket);
+  return parts.join(",") || game.id;
+}
+
+function gameVenueLine(game) {
+  const parts = [];
+  if (venues.kalshi) parts.push("kalshi " + (game.kalshi || game.id));
+  if (venues.polymarket) {
+    parts.push(game.polymarket ? "poly " + game.polymarket : "poly (unmapped)");
+  }
+  return parts.join(" · ");
+}
+
+function renderVenues() {
+  if (!venuesEl) return;
+  venuesEl.innerHTML = "";
+  for (const [id, label] of [["kalshi", "KALSHI"], ["polymarket", "POLYMARKET"]]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "league" + (venues[id] ? " on" : "");
+    btn.textContent = label;
+    const lockedOff = MODE === "word" && id === "polymarket";
+    if (lockedOff) {
+      btn.disabled = true;
+      btn.classList.remove("on");
+    }
+    btn.addEventListener("click", () => {
+      if (MODE === "word" && id === "polymarket") {
+        termLog("! word trader is kalshi-only for now");
+        return;
+      }
+      const next = !venues[id];
+      if (!next && selectedBackends().length === 1 && venues[id]) {
+        termLog("! keep at least one venue on");
+        return;
+      }
+      venues[id] = next;
+      renderVenues();
+      renderGames();
+      setActive();
+    });
+    venuesEl.appendChild(btn);
+  }
+}
+
+function isPhone() {
+  const ua = navigator.userAgent || "";
+  const mobile = /Android|iPhone|iPod|iPad|Mobile/i.test(ua);
+  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  const narrow = window.matchMedia("(max-width: 900px)").matches;
+  return mobile || (coarse && narrow);
+}
+
+function typingInChrome() {
+  const el = document.activeElement;
+  return Boolean(
+    el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)
+  );
+}
+
+function applyPhone() {
+  const on = isPhone();
+  document.documentElement.classList.toggle("phone", on);
+  document.body.classList.toggle("phone", on);
+  if (term && !typingInChrome()) {
+    term.options.fontSize = on ? 11 : 13;
+    fitTerm();
+  }
+}
+
+function applyMode(mode, live) {
+  MODE = mode === "word" ? "word" : "sports";
+  LIVE_OK = Boolean(live);
+  document.body.classList.toggle("mode-word", MODE === "word");
+  document.documentElement.classList.toggle("mode-word", MODE === "word");
+  for (const el of document.querySelectorAll(".word-only")) el.hidden = MODE !== "word";
+  for (const el of document.querySelectorAll(".sports-only")) el.hidden = MODE === "word";
+  const startBtn = document.getElementById("startBtn");
+  if (MODE === "word") {
+    venues.kalshi = true;
+    venues.polymarket = false;
+    filterEl.placeholder = "filter mentions — try wfc";
+    startBtn.textContent = "LIVE";
+    startBtn.disabled = !LIVE_OK;
+    startBtn.title = LIVE_OK ? "live trading" : "launch command-deck --prod to enable LIVE";
+  } else {
+    venues.kalshi = true;
+    venues.polymarket = true;
+    filterEl.placeholder = "type fl here, then ★";
+    startBtn.textContent = "START GAME";
+    startBtn.disabled = false;
+    startBtn.title = "";
+  }
+  renderVenues();
+}
+
+function visibleGames() {
+  const favs = leagueFavs();
+  if (favesOnly) {
+    if (!favs.length) return [];
+    return games.filter((game) => favs.some((token) => gameHay(game).includes(token)));
+  }
+  const q = currentFilter();
+  if (!q) return games;
+  return games.filter((game) => gameHay(game).includes(q));
+}
+
+function renderFavorites() {
+  const favs = leagueFavs();
+  const active = currentFilter();
+  if (starBtn) starBtn.classList.toggle("on", Boolean(active) && favs.includes(active));
+  if (favesBtn) favesBtn.classList.toggle("on", favesOnly);
+  if (!favoritesEl) return;
+  favoritesEl.innerHTML = "";
+  if (!favs.length) {
+    const empty = document.createElement("button");
+    empty.type = "button";
+    empty.className = "league";
+    empty.disabled = true;
+    empty.textContent = "no favorites yet";
+    favoritesEl.appendChild(empty);
+    return;
+  }
+  for (const token of favs) {
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "league" + ((favesOnly || active === token) ? " on" : "");
+    pick.textContent = "★ " + token;
+    pick.addEventListener("click", () => {
+      favesOnly = false;
+      filterEl.value = token;
+      selected = null;
+      setActive();
+      renderFavorites();
+      renderGames();
+    });
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "league";
+    x.textContent = "× " + token;
+    x.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setLeagueFavs(favs.filter((item) => item !== token));
+      selected = null;
+      setActive();
+      renderFavorites();
+      renderGames();
+    });
+    favoritesEl.append(pick, x);
+  }
+}
+
+function renderLeagues() {
+  leaguesEl.innerHTML = "";
+  const rows = MODE === "word" ? [["mentions", "MENTIONS"]] : LEAGUES;
+  for (const [id, label] of rows) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "league" + (id === league ? " on" : "");
+    btn.textContent = label;
+    btn.addEventListener("click", () => {
+      if (MODE === "word") return;
+      league = id;
+      selected = null;
+      setActive();
+      renderLeagues();
+      loadGames();
+    });
+    leaguesEl.appendChild(btn);
+  }
+}
+
+function renderGames() {
+  const shown = visibleGames();
+  gamesEl.innerHTML = "";
+  if (!shown.length) {
+    const empty = document.createElement("div");
+    empty.className = "game";
+    empty.textContent = favesOnly
+      ? "no favorite matches"
+      : (MODE === "word" ? "no active mention markets" : "no games");
+    gamesEl.appendChild(empty);
+    return;
+  }
+  for (const game of shown) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "game" + (selected && selected.id === game.id ? " on" : "");
+    const title = document.createElement("strong");
+    title.textContent = game.title;
+    const meta = document.createElement("small");
+    meta.textContent = [(game.start || ""), game.subtitle || "", gameVenueLine(game)].filter(Boolean).join(" · ");
+    btn.append(title, meta);
+    btn.addEventListener("click", () => {
+      selected = game;
+      setActive();
+      renderGames();
+      termLog("picked " + gameVenueLine(game));
+      if (MODE === "word") loadWords(game);
+    });
+    gamesEl.appendChild(btn);
+  }
+}
+
+async function loadGames() {
+  const cacheKey = MODE === "word" ? "mentions" : league;
+  if (catalogByLeague[cacheKey]) {
+    games = catalogByLeague[cacheKey];
+    renderFavorites();
+    renderGames();
+    return;
+  }
+  gamesEl.textContent = MODE === "word" ? "scanning Kalshi mentions…" : "loading…";
+  const url = MODE === "word"
+    ? "/api/mentions"
+    : "/api/sports/games?league=" + encodeURIComponent(league);
+  let tick = 0;
+  const timer = MODE === "word"
+    ? setInterval(() => {
+        tick += 1;
+        gamesEl.textContent = "scanning Kalshi mentions… " + tick + "s (can take a minute)";
+      }, 1000)
+    : 0;
+  try {
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "catalog failed");
+    games = data.games || [];
+    if (!(MODE === "word" && !games.length && data.aborted)) {
+      catalogByLeague[cacheKey] = games;
+    }
+    renderFavorites();
+    renderGames();
+    if (MODE === "word") {
+      termLog(
+        "mentions " + games.length
+          + (data.cached ? " cache" : "")
+          + " scanned=" + (data.scanned ?? "?")
+          + " series=" + (data.series ?? "?")
+          + " aborted=" + Boolean(data.aborted)
+      );
+    }
+  } catch (err) {
+    games = [];
+    renderFavorites();
+    renderGames();
+    termLog("! " + String(err));
+  } finally {
+    if (timer) clearInterval(timer);
+  }
+}
+
+async function refreshHealth() {
+  try {
+    const res = await fetch("/api/health");
+    const data = await res.json();
+    setStatus(res.ok && data.ok, data.ok ? "online" : "unhealthy");
+  } catch {
+    setStatus(false, "offline");
+  }
+}
+
+async function watchJob(jobId) {
+  if (seenJobs.has(jobId)) return;
+  seenJobs.add(jobId);
+  const deadline = Date.now() + 6 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const res = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+      if (!res.ok) continue;
+      const job = await res.json();
+      if (job.status === "done" || job.status === "error") {
+        termLog("[" + jobId + "] " + job.status);
+        if (job.output) termLog(job.output);
+        return;
+      }
+    } catch {
+      /* keep polling */
+    }
+  }
+  termLog("[" + jobId + "] still running");
+}
+
+async function runCommand(raw, { echoInput = true } = {}) {
+  const command = raw.trim();
+  if (!command) return;
+  if (echoInput) termLog("$ " + command);
+  try {
+    const res = await fetch("/api/command", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      termLog("! " + (data.detail || "command failed"));
+      return;
+    }
+    if (data.job_id) {
+      termLog(data.output);
+      watchJob(data.job_id);
+    } else if (command.startsWith("sports list") || command.startsWith("sports play")) {
+      termLog(data.output);
+    } else {
+      termLog(data.output);
+    }
+  } catch (err) {
+    termLog("! " + String(err));
+  }
+}
+
+function requireGame() {
+  if (selected) return selected;
+  termLog("! pick a game first");
+  return null;
+}
+
+document.getElementById("cacheBtn").addEventListener("click", () => {
+  const game = requireGame();
+  if (!game) return;
+  runCommand("sports cache " + game.id + " " + backendsCsv());
+});
+
+document.getElementById("listBtn").addEventListener("click", () => {
+  const game = requireGame();
+  if (!game) return;
+  runCommand("sports list " + game.id + " " + backendsCsv());
+});
+
+function runOptions() {
+  const count = Math.max(1, Math.min(1000, Number(countEl && countEl.value) || 10));
+  const slippage = Math.max(0, Math.min(99, Number(slipEl && slipEl.value) || 10));
+  if (countEl) countEl.value = String(count);
+  if (slipEl) slipEl.value = String(slippage);
+  return { count, brute_force: bruteForce, slippage };
+}
+
+function wordOptions() {
+  const count_yes = Math.max(1, Math.min(1000, Number(countYesEl && countYesEl.value) || 1));
+  const count_no = Math.max(1, Math.min(1000, Number(countNoEl && countNoEl.value) || 1));
+  const slippage_yes = Math.max(0, Math.min(99, Number(slipYesEl && slipYesEl.value) || 60));
+  const slippage_no = Math.max(0, Math.min(99, Number(slipNoEl && slipNoEl.value) || 60));
+  if (countYesEl) countYesEl.value = String(count_yes);
+  if (countNoEl) countNoEl.value = String(count_no);
+  if (slipYesEl) slipYesEl.value = String(slippage_yes);
+  if (slipNoEl) slipNoEl.value = String(slippage_no);
+  return { count_yes, count_no, slippage_yes, slippage_no, brute_force: bruteForce };
+}
+
+function applyTradeDefaults(data) {
+  bruteForce = Boolean(data && data.brute_force);
+  const yes = Number(data && data.slippage_yes);
+  const no = Number(data && data.slippage_no);
+  if (slipYesEl && Number.isFinite(yes)) slipYesEl.value = String(Math.max(0, Math.min(99, yes)));
+  if (slipNoEl && Number.isFinite(no)) slipNoEl.value = String(Math.max(0, Math.min(99, no)));
+  if (slipEl && Number.isFinite(yes)) slipEl.value = String(Math.max(0, Math.min(99, yes)));
+}
+
+function syncBruteUi() {
+  if (bruteBtn) bruteBtn.classList.toggle("on", bruteForce);
+  if (bruteBtnSports) bruteBtnSports.classList.toggle("on", bruteForce);
+  if (slipWrap) slipWrap.style.display = bruteForce ? "none" : "flex";
+  if (slipYesWrap) slipYesWrap.style.display = bruteForce ? "none" : "flex";
+  if (slipNoWrap) slipNoWrap.style.display = bruteForce ? "none" : "flex";
+}
+
+function ensureTerm() {
+  if (term || typeof Terminal === "undefined") return;
+  term = new Terminal({
+    convertEol: true,
+    fontSize: isPhone() ? 11 : 13,
+    theme: { background: "#0a101c", foreground: "#eef3ff" },
+  });
+  fitAddon = new FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(document.getElementById("term"));
+  fitAddon.fit();
+  term.onData((data) => {
+    if (termWs && termWs.readyState === WebSocket.OPEN) termWs.send(data);
+  });
+  window.addEventListener("resize", () => fitTerm());
+}
+
+function fitTerm({ focus = false } = {}) {
+  if (!fitAddon) return;
+  requestAnimationFrame(() => {
+    fitAddon.fit();
+    if (focus && term && !typingInChrome()) term.focus();
+  });
+}
+
+function showTermFull(label) {
+  document.body.classList.add("term-full");
+  const title = document.getElementById("termTitle");
+  if (title) title.textContent = label || "trader";
+  ensureTerm();
+  fitTerm({ focus: true });
+  setTimeout(() => fitTerm({ focus: true }), 80);
+  setTimeout(() => fitTerm({ focus: true }), 320);
+}
+
+function hideTermFull() {
+  document.body.classList.remove("term-full");
+  fitTerm();
+}
+
+function connectTerm() {
+  if (termWs) {
+    try { termWs.close(); } catch {}
+  }
+  ensureTerm();
+  if (term) {
+    term.reset();
+    fitTerm();
+  }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  termWs = new WebSocket(proto + "://" + location.host + "/api/sports/term");
+  termWs.binaryType = "arraybuffer";
+  termWs.onmessage = (event) => {
+    const chunk = typeof event.data === "string"
+      ? event.data
+      : new TextDecoder().decode(event.data);
+    if (term) term.write(chunk);
+    else termLog(chunk);
+  };
+  termWs.onclose = () => {
+    started = null;
+    setActive();
+    termLog("trader session closed");
+  };
+}
+
+async function startSports() {
+  const game = requireGame();
+  if (!game) return;
+  const opts = runOptions();
+  const res = await fetch("/api/sports/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ game: game.id, backends: backendsCsv(), ...opts }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "start failed");
+  started = game.id;
+  setActive();
+  termLog("started " + (data.slugs || game.id));
+  termLog((data.argv || []).join(" "));
+  termLog("tracking " + game.title);
+  showTermFull(game.title || game.id);
+  connectTerm();
+}
+
+async function startWord(live) {
+  const game = requireGame();
+  if (!game) return;
+  const opts = wordOptions();
+  const res = await fetch("/api/word/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ market: game.id, live: Boolean(live), ...opts }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "start failed");
+  started = game.id;
+  setActive();
+  termLog((live ? "live " : "demo ") + (data.market || game.id));
+  termLog((data.argv || []).join(" "));
+  showTermFull(game.title || game.id);
+  connectTerm();
+}
+
+function setLiveMode(on) {
+  liveMode = Boolean(on) && LIVE_OK;
+  if (demoBtn) demoBtn.classList.toggle("on", !liveMode);
+  const startBtn = document.getElementById("startBtn");
+  if (startBtn) startBtn.classList.toggle("on", liveMode);
+  termLog(liveMode ? "LIVE orders" : "DEMO — shows what would be submitted");
+}
+
+document.getElementById("startBtn").addEventListener("click", async () => {
+  try {
+    if (MODE === "word") {
+      if (!LIVE_OK) {
+        termLog("! LIVE is disabled; relaunch with command-deck --prod");
+        return;
+      }
+      setLiveMode(true);
+    } else {
+      await startSports();
+    }
+  } catch (err) {
+    termLog("! " + String(err));
+  }
+});
+
+if (demoBtn) demoBtn.addEventListener("click", () => {
+  setLiveMode(false);
+});
+
+async function stopTrader() {
+  await fetch("/api/sports/stop", { method: "POST" });
+  started = null;
+  setActive();
+  if (termWs) try { termWs.close(); } catch {}
+  hideTermFull();
+  termLog("stopped trader");
+}
+stopBtn.addEventListener("click", stopTrader);
+const termStopBtn = document.getElementById("termStopBtn");
+if (termStopBtn) termStopBtn.addEventListener("click", stopTrader);
+const termBackBtn = document.getElementById("termBackBtn");
+if (termBackBtn) termBackBtn.addEventListener("click", hideTermFull);
+
+function toggleBrute() {
+  bruteForce = !bruteForce;
+  syncBruteUi();
+}
+if (bruteBtn) bruteBtn.addEventListener("click", toggleBrute);
+if (bruteBtnSports) bruteBtnSports.addEventListener("click", toggleBrute);
+
+if (starBtn) starBtn.addEventListener("click", () => {
+  const token = currentFilter();
+  if (!token || token.split(/\s+/).length > 2) {
+    termLog("! type fl in the filter box (top), then ★");
+    return;
+  }
+  filterEl.value = token;
+  const favs = leagueFavs();
+  if (favs.includes(token)) {
+    setLeagueFavs(favs.filter((item) => item !== token));
+    termLog("unstarred " + token);
+  } else {
+    setLeagueFavs([...favs, token]);
+    termLog("favorited " + token + " — chip is under Favorites");
+  }
+  selected = null;
+  setActive();
+  renderFavorites();
+  renderGames();
+});
+
+favesBtn.addEventListener("click", () => {
+  favesOnly = !favesOnly;
+  selected = null;
+  setActive();
+  renderFavorites();
+  renderGames();
+});
+
+let filterTimer = 0;
+filterEl.addEventListener("input", () => {
+  favesOnly = false;
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    renderFavorites();
+    renderGames();
+  }, 180);
+});
+
+applyPhone();
+window.addEventListener("resize", applyPhone);
+
+async function boot() {
+  applyPhone();
+  try {
+    const res = await fetch("/api/meta");
+    const data = await res.json();
+    applyMode(data.mode || "sports", data.live);
+    applyTradeDefaults(data);
+  } catch {
+    applyMode("sports", false);
+  }
+  renderLeagues();
+  renderVenues();
+  refreshHealth();
+  loadGames();
+  ensureTerm();
+  syncBruteUi();
+  if (MODE === "word") setLiveMode(false);
+  termLog(
+    MODE === "word"
+      ? (LIVE_OK
+        ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
+        : "pick a mention, tap letters/words, SUBMIT YES (demo). LIVE needs command-deck --prod")
+      : "filter, pick a game, then CACHE / LIST / START GAME"
+  );
+}
+boot();
+
+const wordPad = document.getElementById("wordPad");
+const letterRow = document.getElementById("letterRow");
+const wordList = document.getElementById("wordList");
+const wordPrefixEl = document.getElementById("wordPrefix");
+const submitRow = document.getElementById("submitRow");
+const submitYes = document.getElementById("submitYes");
+const orderStatus = document.getElementById("orderStatus");
+
+function setOrderStatus(text) {
+  if (orderStatus) orderStatus.textContent = text;
+  termLog(text);
+}
+
+function stopQuotePoll() {
+  if (quoteTimer) clearInterval(quoteTimer);
+  quoteTimer = 0;
+}
+
+async function refreshQuote() {
+  if (submitting || !selected || !pendingWord) return;
+  try {
+    const res = await fetch(
+      "/api/mentions/" + encodeURIComponent(selected.id)
+      + "/quote?ticker=" + encodeURIComponent(pendingWord.ticker)
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "quote failed");
+    if (orderStatus) {
+      const extra = pendingWord && rowNeed(pendingWord) >= 2
+        ? (pendingWord.word + " " + rowHeard(pendingWord) + "/" + rowNeed(pendingWord) + "\n")
+        : "";
+      orderStatus.textContent = extra + data.line;
+    }
+  } catch (err) {
+    if (orderStatus) orderStatus.textContent = "! " + String(err);
+  }
+}
+
+function startQuotePoll() {
+  if (quoteTimer) return;
+  refreshQuote();
+  quoteTimer = setInterval(refreshQuote, 500);
+}
+
+function closeWordPad() {
+  stopQuotePoll();
+  document.body.classList.remove("words-open");
+  if (wordPad) wordPad.hidden = true;
+  wordPrefix = "";
+  wordRows = [];
+  pendingWord = null;
+  heardByTicker = {};
+  fetch("/api/word/stop", { method: "POST" }).catch(() => {});
+}
+
+function showWordPad() {
+  document.body.classList.add("words-open");
+  if (wordPad) wordPad.hidden = false;
+}
+
+function filteredRows() {
+  const needle = wordPrefix.toLowerCase();
+  if (!needle) return wordRows;
+  return wordRows.filter((row) => row.word.toLowerCase().startsWith(needle));
+}
+
+function rowNeed(row) {
+  return Math.max(1, Number(row && row.need) || 1);
+}
+
+function rowHeard(row) {
+  if (!row || !row.ticker) return 0;
+  return heardByTicker[row.ticker] || 0;
+}
+
+function rowLabel(row) {
+  const need = rowNeed(row);
+  if (need < 2) return row.word;
+  return row.word + "  " + rowHeard(row) + "/" + need;
+}
+
+function nextLetterButtons(rows) {
+  const seen = new Set();
+  const letters = [];
+  const n = wordPrefix.length;
+  for (const row of rows) {
+    const word = row.word || "";
+    if (word.length <= n) continue;
+    const ch = word[n].toUpperCase();
+    if (!/[A-Z0-9]/.test(ch) || seen.has(ch)) continue;
+    seen.add(ch);
+    letters.push(ch);
+  }
+  return letters.sort();
+}
+
+function renderWordPad() {
+  const rows = filteredRows();
+  if (wordPrefixEl) {
+    wordPrefixEl.textContent = wordPrefix ? ("prefix " + wordPrefix) : (rows.length + " words");
+  }
+  if (letterRow) {
+    letterRow.innerHTML = "";
+    for (const ch of nextLetterButtons(rows)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "league letter";
+      btn.textContent = ch;
+      btn.addEventListener("click", () => {
+        wordPrefix += ch;
+        pendingWord = null;
+        renderWordPad();
+      });
+      letterRow.appendChild(btn);
+    }
+  }
+  if (wordList) {
+    wordList.innerHTML = "";
+    for (const row of rows) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
+      btn.textContent = rowLabel(row);
+      btn.addEventListener("click", () => {
+        pendingWord = row;
+        renderWordPad();
+      });
+      wordList.appendChild(btn);
+    }
+  }
+  if (submitRow) submitRow.hidden = !pendingWord;
+  if (submitYes && pendingWord) {
+    const need = rowNeed(pendingWord);
+    const heard = rowHeard(pendingWord);
+    if (need >= 2 && heard < need) {
+      submitYes.textContent = "YES · " + heard + "/" + need;
+    } else {
+      submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
+    }
+  }
+  if (pendingWord) startQuotePoll();
+  else stopQuotePoll();
+}
+
+async function loadWords(game) {
+  if (!game) return;
+  showWordPad();
+  wordPrefix = "";
+  pendingWord = null;
+  wordRows = [];
+  heardByTicker = {};
+  renderWordPad();
+  setOrderStatus("loading words for " + game.id + " …");
+  try {
+    const res = await fetch("/api/mentions/" + encodeURIComponent(game.id) + "/words");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "words failed");
+    wordRows = data.words || [];
+    renderWordPad();
+    const ws = "WS " + (data.ws_ready ?? "?") + "/" + (data.ws_total ?? "?");
+    const auth = data.auth ? (" · " + data.auth) : "";
+    const err = data.ws_error ? (" · " + data.ws_error) : "";
+    setOrderStatus(wordRows.length + " words · " + ws + auth + err + " · tap a letter or a word");
+  } catch (err) {
+    setOrderStatus("! " + String(err));
+  }
+}
+
+if (document.getElementById("wordsBackBtn")) {
+  document.getElementById("wordsBackBtn").addEventListener("click", closeWordPad);
+}
+if (document.getElementById("letterBack")) {
+  document.getElementById("letterBack").addEventListener("click", () => {
+    wordPrefix = wordPrefix.slice(0, -1);
+    pendingWord = null;
+    renderWordPad();
+  });
+}
+if (document.getElementById("letterClear")) {
+  document.getElementById("letterClear").addEventListener("click", () => {
+    wordPrefix = "";
+    pendingWord = null;
+    renderWordPad();
+  });
+}
+if (submitYes) {
+  submitYes.addEventListener("click", async () => {
+    if (!selected || !pendingWord) return;
+    const need = rowNeed(pendingWord);
+    const heard = rowHeard(pendingWord) + 1;
+    heardByTicker[pendingWord.ticker] = heard;
+    renderWordPad();
+    if (need >= 2 && heard < need) {
+      setOrderStatus(pendingWord.word + " " + heard + "/" + need + " — tap YES on each mention");
+      return;
+    }
+    if (need >= 2 && heard > need) {
+      setOrderStatus(pendingWord.word + " already " + need + "/" + need);
+      return;
+    }
+    const opts = wordOptions();
+    submitYes.disabled = true;
+    submitting = true;
+    setOrderStatus(
+      (liveMode ? "LIVE " : "DEMO ") + "BUY YES " + pendingWord.word
+      + " x" + opts.count_yes
+      + (opts.brute_force ? " brute 97c" : " slip " + opts.slippage_yes + "c")
+    );
+    try {
+      const res = await fetch("/api/word/buy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          market: selected.id,
+          ticker: pendingWord.ticker,
+          live: liveMode,
+          brute_force: opts.brute_force,
+          count_yes: opts.count_yes,
+          slippage_yes: opts.slippage_yes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "buy failed");
+      const fill = data.filled_count == null ? "?" : data.filled_count;
+      setOrderStatus(
+        (data.live ? "LIVE " : "DEMO ") + data.status
+        + "\nfilled " + fill + " / " + data.count
+        + (data.book ? ("\n" + data.book) : "")
+      );
+    } catch (err) {
+      setOrderStatus("! " + String(err));
+    } finally {
+      submitting = false;
+      submitYes.disabled = false;
+    }
+  });
+}

@@ -1,0 +1,378 @@
+"""Load mention words, keep the CLI WebSocket books, and submit BUY YES."""
+
+from __future__ import annotations
+
+import re
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from command_deck.sports import SportsError, validate_game_id
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _ensure_repo_path() -> None:
+    root = str(REPO)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+def next_letters(words: list[str], prefix: str) -> list[str]:
+    needle = str(prefix or "").lower()
+    seen: set[str] = set()
+    out: list[str] = []
+    for word in words:
+        text = str(word or "")
+        if not text.lower().startswith(needle):
+            continue
+        if len(text) <= len(needle):
+            continue
+        ch = text[len(needle)].upper()
+        if not ch.isalnum() or ch in seen:
+            continue
+        seen.add(ch)
+        out.append(ch)
+    return sorted(out)
+
+
+def filter_words(words: list[str], prefix: str) -> list[str]:
+    needle = str(prefix or "").lower()
+    if not needle:
+        return list(words)
+    return [w for w in words if str(w).lower().startswith(needle)]
+
+
+_TIMES_RE = re.compile(
+    r"\(\s*(?P<count>\d+)\s*\+\s*times?\s*\)?\s*$",
+    flags=re.IGNORECASE,
+)
+
+
+def repeat_need(word: str) -> int:
+    """Required hits for 'Trump (5+ times)'; 1 otherwise."""
+    match = _TIMES_RE.search(str(word or "").strip())
+    if not match:
+        return 1
+    need = int(match.group("count"))
+    return need if need >= 2 else 1
+
+
+def _parse_trader_argv(argv: list[str]):
+    _ensure_repo_path()
+    from kalshi_broadcast_word_trader import parse_args
+
+    with patch.object(sys, "argv", argv):
+        return parse_args()
+
+
+def _plain_book_line(quote: dict, args) -> str:
+    _ensure_repo_path()
+    from kalshi_broadcast_word_trader import (
+        format_book_price,
+        quote_prob_summary,
+    )
+
+    prob = quote_prob_summary(quote, include_spread=False)
+    yes = (
+        "YES bid="
+        + format_book_price(quote.get("yes_bid_cents"), quote.get("yes_bid_qty"))
+        + " ask="
+        + format_book_price(quote.get("yes_ask_cents"), quote.get("yes_ask_qty"))
+    )
+    no = (
+        "NO bid="
+        + format_book_price(quote.get("no_bid_cents"), quote.get("no_bid_qty"))
+        + " ask="
+        + format_book_price(quote.get("no_ask_cents"), quote.get("no_ask_qty"))
+    )
+    src = str(quote.get("price_source") or "?")
+    age = quote.get("ws_age_ms")
+    extra = src if age is None else f"{src} {age}ms"
+    return f"{prob} | {yes} | {no} | {extra}"
+
+
+class WordSession:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.event_id: str | None = None
+        self.rows: list[dict[str, str]] = []
+        self.markets: dict[str, dict] = {}
+        self.args: Any = None
+        self.manager: Any = None
+        self.ws_ready = 0
+        self.ws_total = 0
+        self.ws_error = ""
+        self.auth_line = ""
+
+    def stop(self) -> None:
+        with self.lock:
+            manager = self.manager
+            args = self.args
+            self.manager = None
+            self.event_id = None
+            self.rows = []
+            self.markets = {}
+            self.args = None
+            self.ws_ready = 0
+            self.ws_total = 0
+            self.ws_error = ""
+            self.auth_line = ""
+            if args is not None:
+                setattr(args, "_orderbook_manager", None)
+        if manager is not None:
+            try:
+                manager.stop()
+            except Exception:
+                pass
+
+    def open(self, event_id: str) -> list[dict[str, str]]:
+        name = validate_game_id(event_id)
+        with self.lock:
+            if self.event_id == name and self.rows:
+                return list(self.rows)
+        self.stop()
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import (
+            SeriesOrderbookManager,
+            WebSocketFreshnessStats,
+            load_current_markets,
+            load_ws_private_key,
+            market_word,
+            repeated_times_trigger_aliases,
+            resolve_auth_settings,
+            setup_runtime_api_helpers,
+            wait_for_ws_snapshots,
+        )
+
+        args = _parse_trader_argv(
+            [
+                "kalshi_broadcast_word_trader.py",
+                name,
+                "--prod",
+                "--ws-wait-seconds",
+                "8",
+                "--no-defer-log-writes",
+            ]
+        )
+        setup_runtime_api_helpers(args)
+        for path_name in ("log_file", "api_log_file"):
+            raw = getattr(args, path_name, None)
+            if raw:
+                Path(str(raw)).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        try:
+            resolve_auth_settings(args)
+        except SystemExit as exc:
+            raise SportsError(str(exc) or "Kalshi auth failed") from exc
+        auth_line = (
+            f"{args.kalshi_env} "
+            f"{getattr(args, '_auth_config_dir', '')} "
+            f"key={getattr(args, '_auth_api_key_hint', '?')} "
+            f"src={getattr(args, '_auth_api_key_env', '?')}"
+        ).strip()
+        try:
+            markets = load_current_markets(None, args)
+        except Exception as exc:  # noqa: BLE001
+            raise SportsError(f"word dump failed: {exc}") from exc
+
+        rows: list[dict[str, str]] = []
+        by_ticker: dict[str, dict] = {}
+        seen: set[str] = set()
+        for market in markets:
+            word = str(market_word(market) or "").strip()
+            ticker = str(market.get("ticker") or "").strip()
+            key = ticker.upper()
+            if not word or not key or key in seen:
+                continue
+            seen.add(key)
+            aliases = repeated_times_trigger_aliases(market)
+            need = max((n for _alias, n in aliases), default=repeat_need(word))
+            rows.append({"word": word, "ticker": ticker, "need": int(need)})
+            by_ticker[key] = market
+        rows.sort(key=lambda row: row["word"].lower())
+
+        ws_error = ""
+        ws_ready = 0
+        tickers = [row["ticker"].upper() for row in rows]
+        manager = None
+        args._orderbook_manager = None
+        args._ws_market_tickers = tickers
+        args._ws_freshness_stats = WebSocketFreshnessStats()
+        if tickers and SeriesOrderbookManager is not None and load_ws_private_key is not None:
+            try:
+                ws_private_key = load_ws_private_key(args._auth_private_key_file)
+                manager = SeriesOrderbookManager.from_market_tickers(
+                    tickers,
+                    ws_url=args.ws_url,
+                    api_key_id=args._auth_api_key_id,
+                    private_key=ws_private_key,
+                    log_raw=False,
+                    update_queue_size=int(getattr(args, "ws_update_queue_size", 4096) or 4096),
+                )
+                args._orderbook_manager = manager
+                manager.start()
+                ws_ready = wait_for_ws_snapshots(
+                    manager, tickers, float(getattr(args, "ws_wait_seconds", 8.0) or 8.0)
+                )
+            except Exception as exc:  # noqa: BLE001
+                ws_error = str(exc)
+                manager = None
+                args._orderbook_manager = None
+        elif SeriesOrderbookManager is None:
+            ws_error = "kx_orderbooks not installed"
+
+        with self.lock:
+            self.event_id = name
+            self.rows = rows
+            self.markets = by_ticker
+            self.args = args
+            self.manager = manager
+            self.ws_ready = int(ws_ready)
+            self.ws_total = len(tickers)
+            self.ws_error = ws_error
+            self.auth_line = auth_line
+        return list(rows)
+
+    def _refresh_ws_ready(self, args) -> int:
+        manager = getattr(args, "_orderbook_manager", None)
+        tickers = getattr(args, "_ws_market_tickers", None) or []
+        if manager is None:
+            return 0
+        ready = 0
+        for ticker in tickers:
+            view = manager.get_view(ticker)
+            if view is not None and getattr(view, "ready", False):
+                ready += 1
+        self.ws_ready = ready
+        return ready
+
+    def quote(self, ticker: str) -> dict[str, Any]:
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import latest_quote_for_market, market_word
+
+        with self.lock:
+            market = self.markets.get(str(ticker or "").strip().upper())
+            args = self.args
+            ws_total = self.ws_total
+            ws_error = self.ws_error
+            auth_line = self.auth_line
+        if market is None or args is None:
+            raise SportsError("pick a mention market first")
+        ws_ready = self._refresh_ws_ready(args)
+        quote = latest_quote_for_market(args, market)
+        word = str(market_word(market) or "")
+        line = f"{word} [{market.get('ticker')}] | {_plain_book_line(quote, args)}"
+        if auth_line:
+            line += f" | {auth_line}"
+        if ws_error:
+            line += f" | ws_error={ws_error}"
+        line += f" | WS {ws_ready}/{ws_total}"
+        return {
+            "word": word,
+            "ticker": market.get("ticker"),
+            "line": line,
+            "quote": quote,
+            "ws_ready": ws_ready,
+            "ws_total": ws_total,
+            "ws_error": ws_error,
+            "auth": auth_line,
+        }
+
+    def buy_yes(
+        self,
+        ticker: str,
+        *,
+        live: bool = False,
+        brute_force: bool = False,
+        count_yes: int = 1,
+        slippage_yes: int = 60,
+    ) -> dict[str, Any]:
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import (
+            flush_deferred_logs,
+            make_client,
+            market_word,
+            place_order_for_market,
+        )
+
+        count = max(1, min(1000, int(count_yes)))
+        slip = max(0, min(99, int(slippage_yes)))
+        with self.lock:
+            market = self.markets.get(str(ticker or "").strip().upper())
+            args = self.args
+        if market is None or args is None:
+            raise SportsError("pick a mention market first")
+        args.live = bool(live)
+        args.brute_force = bool(brute_force)
+        args.count = count
+        args.count_yes = count
+        args.slippage_cents = slip
+        args.slippage_yes_cents = slip
+        client = None
+        if live:
+            client = make_client(
+                args._auth_api_key_id,
+                args._auth_private_key_file,
+                rest_host=args.api_host,
+            )
+        ok, status, details = place_order_for_market(
+            client=client,
+            args=args,
+            market=market,
+            side="yes",
+            action="command-deck-yes",
+            trigger="command-deck",
+            trade_action="buy",
+            count_override=count,
+        )
+        flush_deferred_logs(args, reason="command-deck-yes")
+        filled = details.get("filled_count") if isinstance(details, dict) else None
+        quote = self.quote(str(market.get("ticker") or ""))
+        return {
+            "ok": bool(ok),
+            "live": bool(live),
+            "word": str(market_word(market) or ""),
+            "ticker": market.get("ticker"),
+            "count": count,
+            "brute_force": bool(brute_force),
+            "status": str(status or ""),
+            "filled_count": filled,
+            "book": quote.get("line"),
+            "log_file": getattr(args, "log_file", None),
+            "api_log_file": getattr(args, "api_log_file", None),
+            "details": details if isinstance(details, dict) else {},
+        }
+
+
+SESSION = WordSession()
+
+
+def load_event_words(event_id: str) -> list[dict[str, str]]:
+    return SESSION.open(event_id)
+
+
+def reset_word_cache() -> None:
+    SESSION.stop()
+
+
+def buy_yes(
+    event_id: str,
+    ticker: str,
+    *,
+    live: bool = False,
+    brute_force: bool = False,
+    count_yes: int = 1,
+    slippage_yes: int = 60,
+) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    return SESSION.buy_yes(
+        ticker,
+        live=live,
+        brute_force=brute_force,
+        count_yes=count_yes,
+        slippage_yes=slippage_yes,
+    )

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1220" />
+    <title>CommandDeck</title>
+    <link rel="stylesheet" href="/static/styles.css?v=word15" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
+    <script>
+      (function () {
+        var ua = navigator.userAgent || "";
+        var mobile = /Android|iPhone|iPod|iPad|Mobile/i.test(ua);
+        var coarse = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+        var narrow = window.matchMedia && matchMedia("(max-width: 900px)").matches;
+        if (mobile || (coarse && narrow)) document.documentElement.classList.add("phone");
+      })();
+    </script>
+  </head>
+  <body>
+    <div class="app">
+      <div class="chrome">
+      <header class="top">
+        <div>
+          <h1>CommandDeck</h1>
+          <p id="status" class="status">connecting…</p>
+        </div>
+        <p id="active" class="active">no game selected</p>
+      </header>
+
+      <section class="leagues" id="leagues"></section>
+      <section class="leagues" id="venues" aria-label="venues"></section>
+
+      <section class="toolbar">
+        <input
+          id="filter"
+          type="search"
+          maxlength="32"
+          placeholder="type fl here, then ★"
+          autocomplete="off"
+          enterkeyhint="search"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
+        />
+        <button type="button" id="starBtn" class="sports-only" title="save filter as favorite">★</button>
+        <button type="button" id="favesBtn" class="sports-only">FAVES</button>
+        <button type="button" id="cacheBtn" class="sports-only">CACHE</button>
+        <button type="button" id="listBtn" class="sports-only">LIST</button>
+        <button type="button" id="demoBtn" class="word-only">DEMO</button>
+        <button type="button" id="startBtn">START GAME</button>
+        <button type="button" id="stopBtn">STOP</button>
+      </section>
+      <section class="toolbar run-opts sports-only" id="sportsOpts">
+        <label class="opt">count
+          <input id="count" type="number" min="1" max="1000" value="10" />
+        </label>
+        <button type="button" id="bruteBtnSports">BRUTE</button>
+        <label class="opt" id="slipWrap">slippage
+          <input id="slippage" type="number" min="0" max="99" value="10" />
+        </label>
+      </section>
+      <section class="toolbar run-opts word-only" id="wordOpts">
+        <label class="opt">count
+          <input id="countYes" type="number" min="1" max="1000" value="1" />
+        </label>
+        <label class="opt word-extra" hidden>no
+          <input id="countNo" type="number" min="1" max="1000" value="1" />
+        </label>
+        <button type="button" id="bruteBtn">BRUTE</button>
+        <label class="opt" id="slipYesWrap">slip yes
+          <input id="slipYes" type="number" min="0" max="99" value="60" />
+        </label>
+        <label class="opt" id="slipNoWrap">slip no
+          <input id="slipNo" type="number" min="0" max="99" value="60" />
+        </label>
+      </section>
+      </div>
+      <section class="fav-row sports-only">
+        <h2>Favorites</h2>
+        <div id="favorites" class="leagues" aria-label="favorites"></div>
+      </section>
+
+      <section id="games" class="games" aria-label="games"></section>
+
+      <section id="wordPad" class="word-pad" hidden>
+        <div class="toolbar">
+          <button type="button" id="wordsBackBtn">MARKETS</button>
+          <button type="button" id="letterBack">⌫</button>
+          <button type="button" id="letterClear">CLEAR</button>
+          <p id="wordPrefix" class="term-title">letters</p>
+        </div>
+        <div id="letterRow" class="leagues" aria-label="letters"></div>
+        <div id="wordList" class="words" aria-label="words"></div>
+        <div class="toolbar" id="submitRow" hidden>
+          <button type="button" id="submitYes">SUBMIT YES</button>
+        </div>
+        <pre id="orderStatus" class="order-status"></pre>
+      </section>
+
+      <section class="term-wrap">
+        <div class="term-bar">
+          <button type="button" id="termBackBtn">LIST</button>
+          <p id="termTitle" class="term-title">trader</p>
+          <button type="button" id="termStopBtn">STOP</button>
+        </div>
+        <div id="term" class="term"></div>
+      </section>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+    <script src="/static/app.js?v=word15"></script>
+  </body>
+</html>
