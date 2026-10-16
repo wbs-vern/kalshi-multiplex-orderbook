@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import unittest
+import urllib.error
+from unittest.mock import patch
 
 import io
 from contextlib import redirect_stdout
@@ -12,14 +14,62 @@ from kalshi_sports_trader import (
     MarketRow,
     as_hit_counts,
     build_candidate_series,
+    discover_game_markets,
     league_prefix_from_series,
     looks_season_long,
     print_discovery_text,
     series_hit_counts,
 )
+from sports_engine.catalog import ncaaf_sibling_codes
 
 
 class TestDiscovery(unittest.TestCase):
+    def test_ncaaf_sibling_codes_roll_utc_date(self) -> None:
+        codes = ncaaf_sibling_codes("26OCT16FLATEX")
+        self.assertEqual(codes[0], "26OCT16FLATEX")
+        self.assertIn("26OCT17FLATEX", codes)
+        self.assertIn("26OCT15FLATEX", codes)
+
+    def test_discover_tries_sibling_ncaaf_date(self) -> None:
+        def fake_fetch(_host: str, event_ticker: str, **_kwargs):
+            if event_ticker == "KXNCAAFGAME-26OCT16FLATEX":
+                return [
+                    {
+                        "ticker": "KXNCAAFGAME-26OCT16FLATEX-TEX",
+                        "title": "Texas wins",
+                        "event_ticker": event_ticker,
+                        "status": "active",
+                    }
+                ]
+            if event_ticker == "KXNCAAFSPREAD-26OCT17FLATEX":
+                return [
+                    {
+                        "ticker": "KXNCAAFSPREAD-26OCT17FLATEX-TEX12",
+                        "title": "Texas wins by over 11.5",
+                        "event_ticker": event_ticker,
+                        "status": "active",
+                    }
+                ]
+            raise urllib.error.HTTPError(
+                event_ticker, 404, "not found", hdrs=None, fp=io.BytesIO()
+            )
+
+        with patch("sports_trader.fetch_markets_for_event", side_effect=fake_fetch):
+            rows, hits, errors = discover_game_markets(
+                "https://unused.example",
+                game_code="26OCT16FLATEX",
+                statuses={"active"},
+                candidate_series=["KXNCAAFGAME", "KXNCAAFSPREAD"],
+                pause_s=0,
+                game_codes=["26OCT16FLATEX", "26OCT17FLATEX", "26OCT15FLATEX"],
+            )
+        tickers = {row.ticker for row in rows}
+        self.assertIn("KXNCAAFGAME-26OCT16FLATEX-TEX", tickers)
+        self.assertIn("KXNCAAFSPREAD-26OCT17FLATEX-TEX12", tickers)
+        self.assertEqual(hits["KXNCAAFGAME"], 1)
+        self.assertEqual(hits["KXNCAAFSPREAD"], 1)
+        self.assertEqual(errors, [])
+
     def test_ncaaf_is_not_moneyline_only(self) -> None:
         prefix = league_prefix_from_series("KXNCAAFGAME")
         self.assertEqual(prefix, "KXNCAAF")

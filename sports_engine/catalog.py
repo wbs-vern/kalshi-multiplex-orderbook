@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from typing import Any, Sequence
 
 _GAME_DATE_RE = re.compile(r"^(\d{2}[A-Z]{3}\d{2})([A-Z]+)$")
+_MONTHS = (
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+)
+_MONTH_NUM = {name: idx + 1 for idx, name in enumerate(_MONTHS)}
 NFL_TEAM_ABBREVS = frozenset(
     {
         "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN",
@@ -207,6 +213,41 @@ def teams_from_game_code(game_code: str) -> tuple[str, str]:
         found.sort(key=lambda pair: -(len(pair[0]) + len(pair[1])))
         return found[0]
     return "AWAY", "HOME"
+
+
+def ncaaf_matchup_parts(game_code: str) -> tuple[str, str] | None:
+    """Split 26OCT16FLATEX into date 26OCT16 and teams FLATEX."""
+    matched = _GAME_DATE_RE.match(str(game_code or "").upper().strip())
+    if not matched:
+        return None
+    return matched.group(1), matched.group(2)
+
+
+def ncaaf_sibling_codes(game_code: str, *, days: int = 1) -> list[str]:
+    """Seed first, then ±1 calendar day — kickoff UTC can roll the ticker date."""
+    seed = str(game_code or "").upper().strip()
+    parts = ncaaf_matchup_parts(seed)
+    if not parts:
+        return [seed] if seed else []
+    date_s, teams = parts
+    month = _MONTH_NUM.get(date_s[2:5])
+    if month is None:
+        return [seed]
+    try:
+        dt = date(2000 + int(date_s[:2]), month, int(date_s[5:7]))
+    except ValueError:
+        return [seed]
+    out: list[str] = []
+    seen: set[str] = set()
+    for delta in (0, 1, -1):
+        if abs(delta) > max(0, int(days)):
+            continue
+        d = dt + timedelta(days=delta)
+        code = f"{d.year % 100:02d}{_MONTHS[d.month - 1]}{d.day:02d}{teams}"
+        if code not in seen:
+            seen.add(code)
+            out.append(code)
+    return out
 
 
 def is_college_rows(rows: Sequence[Any]) -> bool:

@@ -118,6 +118,7 @@ from sports_engine.browse import (
 )
 from sports_engine.catalog import (
     is_college_rows,
+    ncaaf_sibling_codes,
     nhl_from_seed,
     sport_from_seed,
     is_nfl_rows,
@@ -860,29 +861,50 @@ def discover_game_markets(
     candidate_series: Iterable[str],
     discovery: str = "event",
     pause_s: float = 0.05,
+    game_codes: Iterable[str] | None = None,
 ) -> tuple[list[MarketRow], dict[str, int], list[str]]:
     by_ticker: dict[str, MarketRow] = {}
     hits: dict[str, int] = {}
     errors: list[str] = []
+    codes = [str(c).upper() for c in (game_codes or [game_code]) if str(c).strip()]
+    seed = str(game_code or "").upper()
+    if seed and seed not in codes:
+        codes.insert(0, seed)
+    if not codes:
+        return [], {}, []
 
     for series in candidate_series:
-        event_ticker = f"{series}-{game_code}".upper()
-        try:
-            raw_markets = fetch_markets_for_event(
-                host,
-                event_ticker,
-                statuses=statuses,
-                discovery=discovery,
-            )
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                continue
-            errors.append(f"{event_ticker}: HTTP {exc.code}")
-            eprint(f"error {event_ticker}: HTTP {exc.code}")
-            continue
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{event_ticker}: {exc}")
-            eprint(f"error {event_ticker}: {exc}")
+        raw_markets: list | None = None
+        event_ticker = ""
+        for code in codes:
+            event_ticker = f"{series}-{code}".upper()
+            try:
+                raw_markets = fetch_markets_for_event(
+                    host,
+                    event_ticker,
+                    statuses=statuses,
+                    discovery=discovery,
+                )
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    _drain_http_error(exc)
+                    raw_markets = None
+                    continue
+                _drain_http_error(exc)
+                errors.append(f"{event_ticker}: HTTP {exc.code}")
+                eprint(f"error {event_ticker}: HTTP {exc.code}")
+                raw_markets = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{event_ticker}: {exc}")
+                eprint(f"error {event_ticker}: {exc}")
+                raw_markets = None
+                break
+            if raw_markets:
+                break
+        else:
+            if pause_s > 0:
+                time.sleep(pause_s)
             continue
 
         if not raw_markets:
@@ -6123,6 +6145,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_series and args.max_series > 0:
             candidates = candidates[: args.max_series]
         eprint(f"probing {len(candidates)} series")
+        probe_codes = [game_code]
+        if league == "KXNCAAF":
+            probe_codes = ncaaf_sibling_codes(game_code)
+            if len(probe_codes) > 1:
+                eprint("ncaaf matchup codes: " + ",".join(probe_codes))
         rows, hits, errors = discover_game_markets(
             args.host,
             game_code=game_code,
@@ -6130,6 +6157,7 @@ def main(argv: list[str] | None = None) -> int:
             candidate_series=candidates,
             discovery=str(args.discovery),
             pause_s=max(0.0, float(args.pause)),
+            game_codes=probe_codes,
         )
         if bool(getattr(args, "cache_market", False)) and rows:
             save_market_cache(
