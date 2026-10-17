@@ -1001,8 +1001,8 @@ def with_kalshi(msg: str) -> str:
     return f"KALSHI {text}"
 
 
-def kalshi_bet_words(row: Any, side: str = "yes") -> str:
-    label = infer_intent(row, side).label
+def kalshi_bet_words(row: Any, side: str = "yes", *, game_code: str = "") -> str:
+    label = infer_intent(row, side, game_code=game_code).label
     prefix = f"{str(side or 'yes').upper()} — "
     if label.startswith(prefix):
         return label[len(prefix):]
@@ -4814,12 +4814,12 @@ def format_draft_lines(state: BrowserState) -> list[str]:
         )
         venue = str(leg.get("venue") or venue_for_leg(state, str(leg["ticker"]), row))
         if venue == "kalshi" and row is not None:
-            from sports_engine.intents import infer_intent as _infer
-            label = _infer(
-                row,
-                str(leg["side"] or "yes"),
-                game_code=state.game_code,
-            ).label or leg["reason"] or leg["title"] or leg["ticker"]
+            label = (
+                kalshi_bet_words(row, str(leg["side"] or "yes"), game_code=state.game_code)
+                or leg["reason"]
+                or leg["title"]
+                or leg["ticker"]
+            )
         else:
             label = leg["reason"] or leg["title"] or leg["ticker"]
         if venue == "polymarket" and str(label).startswith(("BUY_LONG", "BUY_SHORT")):

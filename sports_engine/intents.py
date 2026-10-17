@@ -40,7 +40,9 @@ from .catalog import (
     Q_TOTAL_SERIES,
     row_floor,
     row_series,
+    row_title,
     team_abbrev_from_row,
+    ticker_parts,
 )
 from .models import BetSide
 
@@ -59,6 +61,9 @@ KIND_GAME_TOTAL = "game_total"
 KIND_TEAM_TOTAL = "team_total"
 KIND_OVERTIME = "overtime"
 KIND_FIRST_10 = "first_10"
+KIND_FIRST_TD_TEAM = "first_td_team"
+KIND_DST_TD = "dst_td"
+KIND_TEAM_REC_TD = "team_rec_td"
 KIND_UNKNOWN = "unknown"
 
 
@@ -118,7 +123,7 @@ def _nth(n: int | None) -> str:
     return _ORD.get(int(n), str(n))
 
 
-def intent_label(intent: BetIntent) -> str:
+def intent_label(intent: BetIntent, *, fallback: str = "") -> str:
     side = intent.side.value.upper()
     team = intent.team or ""
     floor = intent.floor
@@ -156,6 +161,19 @@ def intent_label(intent: BetIntent) -> str:
         return f"{side} — overtime"
     if intent.kind == KIND_FIRST_10:
         return f"{side} — goal in first 10 min"
+    if intent.kind == KIND_FIRST_TD_TEAM:
+        if str(team).upper() in {"NONE", "NO", ""}:
+            return f"{side} — no team scores a TD"
+        return f"{side} — {team} scores first TD"
+    if intent.kind == KIND_DST_TD:
+        return f"{side} — 1+ defensive or special teams TDs"
+    if intent.kind == KIND_TEAM_REC_TD:
+        n = 1
+        if floor is not None:
+            n = max(1, int(float(floor)) + 1)
+        return f"{side} — {team} {n}+ receiving TDs"
+    if fallback.strip():
+        return f"{side} — {fallback.strip()}"
     return f"{side} — {intent.kind}"
 
 
@@ -222,6 +240,14 @@ def infer_intent(
             kind = KIND_TEAM_TOTAL
         elif series == NCAAF_OT_SERIES:
             kind = KIND_OVERTIME
+        elif series == "KXNCAAFFIRSTTDTEAM":
+            kind = KIND_FIRST_TD_TEAM
+            if str(ticker_parts(ticker)[2]).upper() in {"NONE", "NO"}:
+                team = "NONE"
+        elif series == "KXNCAAFDSTTD":
+            kind = KIND_DST_TD
+        elif series == "KXNCAAFTEAMRECTD":
+            kind = KIND_TEAM_REC_TD
     elif series.startswith("KXNFL"):
         sport = "nfl"
         if series in _NFL_Q_TOTAL:
@@ -246,6 +272,10 @@ def infer_intent(
             kind = KIND_GAME_TOTAL
         elif series == NFL_TEAM_TOTAL_SERIES:
             kind = KIND_TEAM_TOTAL
+        elif series == "KXNFLFIRSTTDTEAM":
+            kind = KIND_FIRST_TD_TEAM
+            if str(ticker_parts(ticker)[2]).upper() in {"NONE", "NO"}:
+                team = "NONE"
     intent = BetIntent(
         kind=kind,
         side=bet_side,
@@ -263,6 +293,6 @@ def infer_intent(
         period=intent.period,
         team=intent.team,
         floor=intent.floor,
-        label=intent_label(intent),
+        label=intent_label(intent, fallback=row_title(row)),
         source_id=intent.source_id,
     )
