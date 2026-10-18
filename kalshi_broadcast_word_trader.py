@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# VERSION: 2026-10-14-v50.3-dump-words
+# VERSION: 2026-10-18-v50.4-brute-price
 """
 kalshi_broadcast_word_trader.py
 
@@ -14,7 +14,7 @@ New workflow:
      queues a BUY YES order for that word and marks that market as "heard".
      The order worker prices from the latest WebSocket ask + slippage,
      unless --brute-force is set: BUY YES then skips the book and IOC-submits
-     --count-yes at 97¢.
+     --count-yes at 97¢ (override with --brute-price).
   5. Press Ctrl-E, then Enter to confirm, before the script queues BUY NO orders only for
      active markets that were not already heard, whose
      current YES price is still below the END safety threshold, and whose current
@@ -36,6 +36,9 @@ Examples:
 
   # Brute-force BUY YES: skip the orderbook, IOC at 97¢, size --count-yes
   ./kalshi_broadcast_word_trader.py --prod KXVANCEMENTION-26MAY15 --live --brute-force --count-yes 100
+
+  # Same path at 95¢ instead of 97¢
+  ./kalshi_broadcast_word_trader.py --prod KXVANCEMENTION-26MAY15 --live --brute-force --brute-price 95
 
   # Use a dumped get_markets.py output file for testing/dry run
   ./kalshi_broadcast_word_trader.py --prod --file markets.txt
@@ -90,8 +93,9 @@ Important safety behavior:
   - --live is required for real orders; otherwise every order is logged as dry-run.
   - Limit prices are clamped to MAX_BID_CENTS, default 97.
   - --brute-force: BUY YES does not read the orderbook. It submits one IOC
-    limit at 97¢ for --count-yes (or --count). BUY NO, SELL, and END still
-    use live books.
+    limit at 97¢ for --count-yes (or --count). --brute-price overrides that
+    limit (`95` and `0.95` are 95¢) and implies --brute-force. BUY NO, SELL,
+    and END still use live books.
   - END has extra safety gates: by default it skips BUY NO when the current
     YES signal is >= 97c, marks markets as finished once YES is >= 99c, and
     only buys NO when the current NO ask is at least 4c (> 3c). END NO orders
@@ -748,6 +752,35 @@ def color_text(text: Any, *styles: str) -> str:
 def clamp_price_cents(cents: int) -> int:
     """Kalshi contract prices are cents from 1 through MAX_BID_CENTS here."""
     return max(1, min(MAX_BID_CENTS, int(cents)))
+
+
+def parse_brute_price(value: str) -> int:
+    """Cents 1..MAX_BID_CENTS. `97` and `0.97` are the same."""
+    text = str(value or "").strip().lower().replace("¢", "").replace("$", "")
+    if text.endswith("c"):
+        text = text[:-1].strip()
+    try:
+        number = float(text)
+    except ValueError as extra:
+        raise argparse.ArgumentTypeError(
+            f"--brute-price {value!r} is not a price (97 or 0.97)"
+        ) from extra
+    if number <= 0:
+        raise argparse.ArgumentTypeError("--brute-price must be positive")
+    cents = int(round(number * 100)) if number <= 1 else int(round(number))
+    if not 1 <= cents <= MAX_BID_CENTS:
+        raise argparse.ArgumentTypeError(
+            f"--brute-price must be 1..{MAX_BID_CENTS}c (or 0.01..0.{MAX_BID_CENTS:02d})"
+        )
+    return cents
+
+
+def brute_yes_limit_cents(args) -> int:
+    """IOC cents for --brute-force BUY YES. Default MAX_BID_CENTS (97)."""
+    raw = getattr(args, "brute_price", None)
+    if raw is None:
+        return MAX_BID_CENTS
+    return clamp_price_cents(int(raw))
 
 
 def normalize_word(text: str) -> str:
@@ -2516,9 +2549,12 @@ def effective_count_for_side(args, side: str | None) -> int:
 
 
 def is_brute_force_yes_buy(args, *, side: str | None, trade_action: str = "buy") -> bool:
-    """True when --brute-force should skip the book and fire a 97¢ IOC BUY YES."""
+    """True when --brute-force should skip the book and fire an IOC BUY YES."""
+    brute = bool(getattr(args, "brute_force", False)) or getattr(
+        args, "brute_price", None
+    ) is not None
     return (
-        bool(getattr(args, "brute_force", False))
+        brute
         and str(trade_action or "buy").lower() == "buy"
         and str(side or "").lower() == "yes"
     )
@@ -2536,11 +2572,11 @@ def effective_slippage_for_side(args, side: str | None) -> int:
 
 def slippage_summary_for_args(args) -> str:
     """Human-readable simple-mode slippage summary."""
-    if bool(getattr(args, "brute_force", False)):
+    if bool(getattr(args, "brute_force", False)) or getattr(args, "brute_price", None) is not None:
         hard = getattr(args, "hard_bid_cents", None)
         no_bit = f"; NO hard-bid={int(hard)}c" if hard is not None else ""
         return (
-            f"YES brute-force {MAX_BID_CENTS}c IOC (no book){no_bit}; "
+            f"YES brute-force {brute_yes_limit_cents(args)}c IOC (no book){no_bit}; "
             "NO uses ask+slippage unless hard-bid"
         )
     if getattr(args, "hard_bid_cents", None) is not None:
@@ -3306,7 +3342,7 @@ def place_single_order_for_market(
             bid_cents = None
             price_base = "brute_force"
             effective_slippage_cents = 0
-            limit_base_cents = MAX_BID_CENTS
+            limit_base_cents = brute_yes_limit_cents(args)
             order_time_in_force = "immediate_or_cancel"
             payload = make_order_payload(
                 ticker=ticker,
@@ -4360,7 +4396,7 @@ def print_key_help(state: SharedBroadcastState, args) -> None:
         "  Type to filter/highlight  Enter  confirm highlighted action",
         *(
             [
-                f"  --brute-force YES: Enter/heard skips the book, IOC {MAX_BID_CENTS}c",
+                f"  --brute-force YES: Enter/heard skips the book, IOC {brute_yes_limit_cents(args)}c",
             ]
             if getattr(args, "brute_force", False)
             else []
@@ -6507,7 +6543,7 @@ def order_submission_preview(args, market: dict, side: str, task: OrderTask) -> 
         count = effective_count_for_side(args, side)
         return (
             f"{mode}: {word} [{ticker}] BUY YES count={count} "
-            f"BRUTE {MAX_BID_CENTS}c IOC (no book) trigger={task.trigger}"
+            f"BRUTE {brute_yes_limit_cents(args)}c IOC (no book) trigger={task.trigger}"
         )
     try:
         quote = latest_quote_for_market(args, market)
@@ -6720,9 +6756,9 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
     elif args.ws_orderbook:
         safe_print("WS cache freshness: background snapshot repair disabled")
     safe_print(f"On detected word: BUY {args.mention_side.upper()}")
-    if getattr(args, "brute_force", False):
+    if getattr(args, "brute_force", False) or getattr(args, "brute_price", None) is not None:
         safe_print(
-            f"BRUTE FORCE YES: skip orderbook; IOC {MAX_BID_CENTS}c x"
+            f"BRUTE FORCE YES: skip orderbook; IOC {brute_yes_limit_cents(args)}c x"
             f"{effective_count_for_side(args, 'yes')} (NO/SELL/END still use the book)"
         )
     safe_print(f"Order submit API: {args.order_submit_api} ({'/portfolio/events/orders' if args.order_submit_api == 'v2' else '/portfolio/orders legacy'})")
@@ -7397,9 +7433,22 @@ def parse_args():
         help=(
             "Speed path for BUY YES only: do not read the orderbook. "
             f"Submit one immediate-or-cancel limit at {MAX_BID_CENTS}c for --count-yes "
-            "(or --count). Heard-word, autocomplete Enter, and Ctrl-B YES all use this. "
+            "(or --count). Override that limit with --brute-price. "
+            "Heard-word, autocomplete Enter, and Ctrl-B YES all use this. "
             "BUY NO, SELL, and Ctrl-E END still price from the live book. "
             "Compatible with --trade-controls / cmd_adv."
+        ),
+    )
+    p.add_argument(
+        "--brute-price",
+        type=parse_brute_price,
+        default=None,
+        metavar="CENTS",
+        help=(
+            "IOC limit for --brute-force BUY YES. Accepts cents or dollars "
+            f"(`95` and `0.95` are 95¢). Default {MAX_BID_CENTS}¢. Implies "
+            "--brute-force. BUY NO, SELL, and END still use the book. "
+            f"Allowed range: 1-{MAX_BID_CENTS}."
         ),
     )
 
@@ -8100,6 +8149,9 @@ def parse_args():
         if not 1 <= args.hard_bid_cents <= MAX_BID_CENTS:
             p.error(f"--hard-bid must be between 1 and {MAX_BID_CENTS}")
         args.slippage_cents = 0
+
+    if args.brute_price is not None:
+        args.brute_force = True
 
     if args.hard_bid_cents is not None and args.order_type != "limit":
         p.error("--hard-bid requires --order-type limit")
