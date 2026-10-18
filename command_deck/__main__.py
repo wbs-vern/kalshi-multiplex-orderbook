@@ -74,6 +74,26 @@ def main() -> None:
         metavar="CENTS",
         help="Default NO slippage cents in the UI (default 60)",
     )
+    parser.add_argument(
+        "--login",
+        action="store_true",
+        help="Require the single-operator PIN (also implied by --https)",
+    )
+    parser.add_argument(
+        "--https",
+        action="store_true",
+        help="Serve TLS (cert/key or a generated self-signed cert)",
+    )
+    parser.add_argument(
+        "--ssl-certfile",
+        default=os.environ.get("COMMAND_DECK_SSL_CERTFILE", ""),
+        help="PEM certificate for --https",
+    )
+    parser.add_argument(
+        "--ssl-keyfile",
+        default=os.environ.get("COMMAND_DECK_SSL_KEYFILE", ""),
+        help="PEM private key for --https",
+    )
     args = parser.parse_args()
     if args.sports_trader:
         os.environ["COMMAND_DECK_MODE"] = "sports"
@@ -89,7 +109,34 @@ def main() -> None:
         from command_deck.catalog import dump_mentions
 
         raise SystemExit(dump_mentions(args.filter, refresh=args.refresh))
-    uvicorn.run("command_deck.app:app", host=args.host, port=args.port)
+    ssl_certfile = args.ssl_certfile.strip() or None
+    ssl_keyfile = args.ssl_keyfile.strip() or None
+    if args.https:
+        os.environ["COMMAND_DECK_HTTPS"] = "1"
+        os.environ["COMMAND_DECK_AUTH"] = "1"
+        if not ssl_certfile or not ssl_keyfile:
+            from command_deck.tls import ensure_self_signed
+
+            ssl_certfile, ssl_keyfile = ensure_self_signed([args.host])
+            print("self-signed TLS cert:", ssl_certfile)
+    elif args.login:
+        os.environ["COMMAND_DECK_AUTH"] = "1"
+    if os.environ.get("COMMAND_DECK_AUTH") == "1":
+        from command_deck.auth import ensure_pin
+
+        pin = ensure_pin()
+        if pin:
+            print("CommandDeck PIN (shown once):", pin)
+        else:
+            print("CommandDeck login on (PIN from COMMAND_DECK_PIN or pin.hash)")
+    run_kw: dict[str, object] = {
+        "host": args.host,
+        "port": args.port,
+    }
+    if ssl_certfile and ssl_keyfile:
+        run_kw["ssl_certfile"] = ssl_certfile
+        run_kw["ssl_keyfile"] = ssl_keyfile
+    uvicorn.run("command_deck.app:app", **run_kw)
 
 
 if __name__ == "__main__":

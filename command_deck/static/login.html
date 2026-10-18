@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1220" />
+    <title>CommandDeck login</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1220;
+        --panel: #121a2b;
+        --btn: #1b2740;
+        --fg: #eef3ff;
+        --muted: #8b9bb8;
+        --accent: #3ee0a2;
+        --warn: #ff7a7a;
+        font-family: ui-sans-serif, system-ui, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: radial-gradient(1200px 600px at 10% -10%, #163056 0%, var(--bg) 55%);
+        color: var(--fg);
+      }
+      .app {
+        max-width: 26rem;
+        margin: 0 auto;
+        padding: calc(2rem + env(safe-area-inset-top)) 1rem 2rem;
+      }
+      h1 { font-size: 1.4rem; letter-spacing: 0.04em; margin: 0 0 0.4rem; }
+      p { color: var(--muted); }
+      form { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1.2rem; }
+      input, button {
+        min-height: 3.1rem;
+        border: 0;
+        border-radius: 0.85rem;
+        font-size: 1.05rem;
+      }
+      input {
+        background: var(--panel);
+        color: var(--fg);
+        padding: 0 0.9rem;
+      }
+      button {
+        background: var(--btn);
+        color: var(--fg);
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+      button:active { outline: 2px solid var(--accent); }
+      .err { color: var(--warn); min-height: 1.2rem; }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <h1>CommandDeck</h1>
+      <p>Single-operator PIN. Not a shell.</p>
+      <form id="login">
+        <input
+          id="pin"
+          name="pin"
+          type="password"
+          autocomplete="current-password"
+          minlength="8"
+          maxlength="128"
+          placeholder="PIN"
+          required
+        />
+        <button type="submit">LOG IN</button>
+        <p class="err" id="err"></p>
+      </form>
+    </div>
+    <script>
+      const form = document.getElementById("login");
+      const pin = document.getElementById("pin");
+      const err = document.getElementById("err");
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        err.textContent = "";
+        try {
+          const res = await fetch("/api/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin: pin.value }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || "login failed");
+          location.replace("/");
+        } catch (ex) {
+          err.textContent = String(ex.message || ex);
+        }
+      });
+      pin.focus();
+    </script>
+  </body>
+</html>
