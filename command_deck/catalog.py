@@ -406,15 +406,43 @@ def _fetch_mentions(
     return games[:MENTION_EVENT_CAP], aborted, scanned
 
 
+def pinned_mention(event_id: str) -> dict[str, str]:
+    from command_deck.sports import validate_game_id
+
+    name = validate_game_id(event_id)
+    cached = _read_mem(
+        MENTIONS_KEY, allow_stale=True, ttl=MENTION_EVENT_TTL_S
+    ) or _read_disk(MENTIONS_KEY, allow_stale=True, ttl=MENTION_EVENT_TTL_S)
+    for game in cached or []:
+        if str(game.get("id") or "").lower() == name:
+            return dict(game)
+    series = name.split("-", 1)[0]
+    return _mention_event(name, name, "pinned", series)
+
+
 def list_mentions(
     query: str = "",
     *,
     progress=None,
     refresh: bool = False,
 ) -> dict[str, object]:
+    from command_deck.mode import event_default
+
     needle = query.strip().lower()
     if needle and (len(needle) > 32 or not all(ch.isalnum() or ch in " -" for ch in needle)):
         raise SportsError("invalid filter")
+    pinned = event_default()
+    if pinned:
+        game = pinned_mention(pinned)
+        return {
+            "games": [game],
+            "scanned": 0,
+            "series": 1,
+            "aborted": False,
+            "cached": True,
+            "pinned": pinned,
+            "today": date.today().isoformat(),
+        }
     if refresh:
         reset_mention_event_cache()
     series_rows = _mention_series()

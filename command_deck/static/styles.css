@@ -160,7 +160,9 @@ button, .league, .game {
   gap: 0.4rem;
   color: var(--muted);
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
+  font-size: 0.72rem;
+  text-transform: lowercase;
 }
 #count, #slippage {
   width: 4.5rem;
@@ -293,6 +295,7 @@ body.term-full .term {
 }
 body.words-open .games { display: none; }
 body:not(.mode-word) .word-pad { display: none !important; }
+body:not(.phone) .word-pad { display: none !important; }
 button.league:disabled,
 .toolbar button:disabled {
   opacity: 0.4;
@@ -374,8 +377,8 @@ html.phone #filter, body.phone #filter {
   padding: 0 0.5rem;
 }
 html.phone .run-opts .opt, body.phone .run-opts .opt {
-  font-size: 0.7rem;
-  gap: 0.2rem;
+  font-size: 0.62rem;
+  gap: 0.18rem;
   white-space: nowrap;
 }
 html.phone #count,
@@ -436,6 +439,13 @@ html.phone #submitYes, body.phone #submitYes {
   width: 100%;
   font-size: 0.95rem;
 }
+html.phone #letterRow, body.phone #letterRow {
+  flex-wrap: wrap;
+  overflow: visible;
+  width: 100%;
+  flex: 0 0 auto;
+  max-height: none;
+}
 html.phone .letter, body.phone .letter {
   min-width: 2.15rem;
   min-height: 2.15rem;
@@ -451,6 +461,9 @@ html.phone .order-status, body.phone .order-status {
   max-height: 11vh;
   font-size: 0.7rem;
   padding: 0.35rem 0.45rem;
+}
+html.phone .word-pad .toolbar, body.phone .word-pad .toolbar {
+  flex-wrap: wrap;
 }
 html.phone .word-pad .toolbar button, body.phone .word-pad .toolbar button {
   min-height: 2.15rem;

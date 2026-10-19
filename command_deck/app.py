@@ -26,13 +26,18 @@ from command_deck.catalog import list_games, list_leagues, list_mentions
 from command_deck.jobs import get_job
 from command_deck.mode import (
     WORD,
+    bid_refresh_default,
     brute_default,
+    brute_price_default,
+    count_no_default,
+    count_yes_default,
     current_mode,
+    event_default,
     live_enabled,
     slippage_no_default,
     slippage_yes_default,
 )
-from command_deck.session import SESSION
+from command_deck.session import SESSION as TERM
 from command_deck.sports import (
     CommandResult,
     SPORTS_PROJECT,
@@ -42,7 +47,16 @@ from command_deck.sports import (
     parse_backends,
     slug_csv,
 )
-from command_deck.mention import SESSION, buy_yes, filter_words, load_event_words, next_letters
+from command_deck.mention import (
+    SESSION as WORDS,
+    buy_yes,
+    disqualify,
+    filter_words,
+    load_event_words,
+    next_letters,
+    preview_end,
+    sweep_nos,
+)
 from command_deck.word import cmd_adv_path, word_argv
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -105,6 +119,7 @@ class WordStartRequest(BaseModel):
     market: str = Field(min_length=4, max_length=80)
     live: bool = False
     brute_force: bool = False
+    brute_price: int | None = None
     count_yes: int = 1
     count_no: int = 1
     slippage_yes: int = 60
@@ -116,8 +131,22 @@ class WordBuyRequest(BaseModel):
     ticker: str = Field(min_length=4, max_length=80)
     live: bool = False
     brute_force: bool = False
+    brute_price: int | None = None
     count_yes: int = 1
     slippage_yes: int = 60
+
+
+class WordDisqualifyRequest(BaseModel):
+    market: str = Field(min_length=4, max_length=80)
+    ticker: str = Field(min_length=4, max_length=80)
+
+
+class WordSweepRequest(BaseModel):
+    market: str = Field(min_length=4, max_length=80)
+    live: bool = False
+    count_no: int = 1
+    slippage_no: int = 60
+    confirm: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -194,8 +223,13 @@ def meta() -> dict[str, object]:
         "polymarketEnabled": mode != WORD,
         "live": live_enabled(),
         "brute_force": brute_default(),
+        "brute_price": brute_price_default() or 97,
+        "count_yes": count_yes_default(),
+        "count_no": count_no_default(),
         "slippage_yes": slippage_yes_default(),
         "slippage_no": slippage_no_default(),
+        "event": event_default(),
+        "bid_refresh": bid_refresh_default(),
         "auth": auth_enabled(),
     }
 
@@ -252,12 +286,20 @@ def sports_games(league: str = "nhl", q: str = "") -> dict[str, object]:
     return {"league": league, "games": games}
 
 
-@app.get("/api/mentions/{market}/words")
-def mention_words(market: str, prefix: str = "") -> dict[str, object]:
-    try:
-        rows = load_event_words(market)
-    except SportsError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+def _empty_event(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "0 active" in text or "no active" in text or "no markets" in text
+
+
+def _pad_payload(
+    market: str,
+    prefix: str,
+    rows: list,
+    dropped: list | None = None,
+    *,
+    empty: bool = False,
+    detail: str = "",
+) -> dict[str, object]:
     words = [row["word"] for row in rows]
     kept = filter_words(words, prefix)
     keep_set = {item.lower() for item in kept}
@@ -268,27 +310,59 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
         "letters": next_letters(words, prefix),
         "words": filtered,
         "count": len(filtered),
-        "ws_ready": SESSION.ws_ready,
-        "ws_total": SESSION.ws_total,
-        "ws_error": SESSION.ws_error,
-        "auth": SESSION.auth_line,
+        "dropped": dropped or [],
+        "empty": empty,
+        "detail": detail,
+        "ws_ready": WORDS.ws_ready,
+        "ws_total": WORDS.ws_total,
+        "ws_error": WORDS.ws_error,
+        "auth": WORDS.auth_line,
     }
+
+
+@app.get("/api/mentions/{market}/words")
+def mention_words(market: str, prefix: str = "") -> dict[str, object]:
+    try:
+        rows = load_event_words(market)
+        if WORDS.args is not None:
+            WORDS.prune_finished()
+            rows = WORDS.remaining_rows()
+    except SportsError as exc:
+        if _empty_event(exc):
+            return _pad_payload(market, prefix, [], empty=True, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _pad_payload(market, prefix, rows)
+
+
+@app.get("/api/mentions/{market}/prune")
+def mention_prune(market: str, prefix: str = "") -> dict[str, object]:
+    try:
+        name = market.strip().lower()
+        if WORDS.event_id != name:
+            load_event_words(name)
+        dropped = WORDS.prune_finished()
+        rows = WORDS.remaining_rows()
+    except SportsError as exc:
+        if _empty_event(exc):
+            return _pad_payload(market, prefix, [], empty=True, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _pad_payload(market, prefix, rows, dropped)
 
 
 @app.get("/api/mentions/{market}/quote")
 def mention_quote(market: str, ticker: str) -> dict[str, object]:
     try:
         name = market.strip().lower()
-        if SESSION.event_id != name:
+        if WORDS.event_id != name:
             load_event_words(name)
-        return SESSION.quote(ticker)
+        return WORDS.quote(ticker)
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/word/stop")
 def word_stop() -> dict[str, object]:
-    SESSION.stop()
+    WORDS.stop()
     return {"ok": True, "running": False}
 
 
@@ -305,6 +379,7 @@ def word_buy(req: WordBuyRequest) -> dict[str, object]:
             req.ticker,
             live=req.live,
             brute_force=req.brute_force,
+            brute_price=req.brute_price,
             count_yes=req.count_yes,
             slippage_yes=req.slippage_yes,
         )
@@ -313,10 +388,59 @@ def word_buy(req: WordBuyRequest) -> dict[str, object]:
     return result
 
 
-@app.get("/api/mentions")
-def mentions(q: str = "") -> dict[str, object]:
+@app.post("/api/word/disqualify")
+def word_disqualify(req: WordDisqualifyRequest) -> dict[str, object]:
     try:
-        result = list_mentions(q)
+        return disqualify(req.market, req.ticker)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/mentions/{market}/end-preview")
+def mention_end_preview(market: str) -> dict[str, object]:
+    try:
+        return preview_end(market)
+    except SportsError as exc:
+        if _empty_event(exc):
+            return {
+                "ok": True,
+                "count": 0,
+                "candidates": [],
+                "skipped": [],
+                "words": [],
+                "empty": True,
+                "detail": str(exc),
+            }
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/word/sweep-nos")
+def word_sweep_nos(req: WordSweepRequest) -> dict[str, object]:
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="SWEEP NOS needs confirm=true (second tap)",
+        )
+    if req.live and not live_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="LIVE requires command-deck --prod",
+        )
+    try:
+        return sweep_nos(
+            req.market,
+            live=req.live,
+            count_no=req.count_no,
+            slippage_no=req.slippage_no,
+        )
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/mentions")
+def mentions(q: str = "", refresh: bool = False) -> dict[str, object]:
+    try:
+        result = list_mentions(q, refresh=refresh)
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"league": "mentions", **result}
@@ -334,6 +458,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
             req.market,
             live=req.live,
             brute_force=req.brute_force,
+            brute_price=req.brute_price,
             count_yes=req.count_yes,
             count_no=req.count_no,
             slippage_yes=req.slippage_yes,
@@ -341,7 +466,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
         )
         binary = cmd_adv_path()
         argv = [str(binary), *flags]
-        SESSION.start_argv(
+        TERM.start_argv(
             argv,
             req.market.strip().lower(),
             cwd=str(binary.parent),
@@ -360,7 +485,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
 
 @app.get("/api/sports/session")
 def sports_session() -> dict[str, object]:
-    return SESSION.status()
+    return TERM.status()
 
 
 @app.post("/api/sports/start")
@@ -374,7 +499,7 @@ def sports_start(req: StartRequest) -> dict[str, object]:
             slippage=req.slippage,
             backends=names,
         )
-        argv = SESSION.start(args, req.game.strip().lower())
+        argv = TERM.start(args, req.game.strip().lower())
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     game = req.game.strip().lower()
@@ -390,7 +515,7 @@ def sports_start(req: StartRequest) -> dict[str, object]:
 
 @app.post("/api/sports/stop")
 def sports_stop() -> dict[str, object]:
-    SESSION.stop()
+    TERM.stop()
     return {"ok": True, "running": False}
 
 
@@ -405,17 +530,17 @@ async def sports_term(ws: WebSocket) -> None:
     async def pump_out() -> None:
         nonlocal cursor
         while True:
-            cursor, blob = await asyncio.to_thread(SESSION.wait_chunk, cursor, 0.4)
+            cursor, blob = await asyncio.to_thread(TERM.wait_chunk, cursor, 0.4)
             if blob:
                 await ws.send_bytes(blob)
-            elif not SESSION.running():
+            elif not TERM.running():
                 await ws.send_text("[session ended]\n")
                 break
 
     async def pump_in() -> None:
         while True:
             message = await ws.receive_text()
-            SESSION.write(message)
+            TERM.write(message)
 
     try:
         await asyncio.gather(pump_out(), pump_in())

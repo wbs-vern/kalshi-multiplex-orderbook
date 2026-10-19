@@ -12,6 +12,8 @@ from unittest.mock import patch
 from command_deck.sports import SportsError, validate_game_id
 
 REPO = Path(__file__).resolve().parent.parent
+AUTO_FINISH_YES_AT_CENTS = 99
+AUTO_FINISH_NO_AT_CENTS = 1
 
 
 def _ensure_repo_path() -> None:
@@ -106,6 +108,10 @@ class WordSession:
         self.ws_total = 0
         self.ws_error = ""
         self.auth_line = ""
+        self.heard_tickers: set[str] = set()
+        self.finished_tickers: set[str] = set()
+        self.disqualified_tickers: set[str] = set()
+        self.last_quotes: dict[str, dict] = {}
 
     def stop(self) -> None:
         with self.lock:
@@ -120,6 +126,10 @@ class WordSession:
             self.ws_total = 0
             self.ws_error = ""
             self.auth_line = ""
+            self.heard_tickers = set()
+            self.finished_tickers = set()
+            self.disqualified_tickers = set()
+            self.last_quotes = {}
             if args is not None:
                 setattr(args, "_orderbook_manager", None)
         if manager is not None:
@@ -174,6 +184,9 @@ class WordSession:
         ).strip()
         try:
             markets = load_current_markets(None, args)
+        except SystemExit as exc:
+            # CLI exits on an empty ticker filter; the pad must 400, not crash uvicorn.
+            raise SportsError(str(exc) or "no active markets") from exc
         except Exception as exc:  # noqa: BLE001
             raise SportsError(f"word dump failed: {exc}") from exc
 
@@ -248,6 +261,260 @@ class WordSession:
         self.ws_ready = ready
         return ready
 
+    def drop_ticker(self, ticker: str, reason: str) -> dict[str, str] | None:
+        key = str(ticker or "").strip().upper()
+        if not key:
+            return None
+        with self.lock:
+            row = next((item for item in self.rows if str(item.get("ticker") or "").upper() == key), None)
+            self.rows = [item for item in self.rows if str(item.get("ticker") or "").upper() != key]
+            self.markets.pop(key, None)
+            self.last_quotes.pop(key, None)
+            if reason == "heard":
+                self.heard_tickers.add(key)
+            elif reason == "disqualify":
+                self.disqualified_tickers.add(key)
+            else:
+                self.finished_tickers.add(key)
+            return dict(row) if row else None
+
+    @staticmethod
+    def _cents(raw: object) -> int | None:
+        if isinstance(raw, bool) or raw is None:
+            return None
+        if isinstance(raw, (int, float)):
+            return int(round(raw))
+        return None
+
+    def remaining_rows(self) -> list[dict[str, str]]:
+        with self.lock:
+            quotes = dict(self.last_quotes)
+            rows = [dict(row) for row in self.rows]
+        for row in rows:
+            quote = quotes.get(str(row.get("ticker") or "").upper()) or {}
+            bid = self._cents(quote.get("yes_bid_cents"))
+            ask = self._cents(quote.get("yes_ask_cents"))
+            if bid is not None:
+                row["yes_bid"] = bid
+            if ask is not None:
+                row["yes_ask"] = ask
+        return rows
+
+    def end_preview(self) -> dict[str, Any]:
+        """CLI END: remaining NOs only. Skip heard / disqualified / 99c YES."""
+        self.prune_finished()
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import (
+            end_no_queue_sort_key,
+            market_word,
+            should_queue_end_no_order,
+        )
+
+        with self.lock:
+            args = self.args
+            markets = list(self.markets.items())
+            heard = set(self.heard_tickers)
+            finished = set(self.finished_tickers)
+            disqualified = set(self.disqualified_tickers)
+        if args is None:
+            raise SportsError("pick a mention market first")
+
+        candidates: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for index, (key, market) in enumerate(markets):
+            word = str(market_word(market) or key)
+            if key in disqualified:
+                skipped.append({"word": word, "ticker": key, "reason": "disqualified"})
+                continue
+            if key in heard:
+                skipped.append({"word": word, "ticker": key, "reason": "heard"})
+                continue
+            if key in finished:
+                skipped.append({"word": word, "ticker": key, "reason": "finished"})
+                continue
+            should_queue, reason, quote, yes_guard = should_queue_end_no_order(args, market)
+            if not should_queue:
+                if reason == "finished_yes_high":
+                    self.drop_ticker(key, "yes_99")
+                skipped.append({"word": word, "ticker": key, "reason": reason})
+                continue
+            no_ask = None
+            if isinstance(quote, dict):
+                raw = quote.get("no_ask_cents")
+                if isinstance(raw, bool):
+                    raw = None
+                if isinstance(raw, (int, float)):
+                    no_ask = int(round(raw))
+            candidates.append(
+                {
+                    "index": index,
+                    "word": word,
+                    "ticker": key,
+                    "market": market,
+                    "quote": quote,
+                    "yes_guard": yes_guard,
+                    "no_ask": no_ask,
+                    "reason": reason,
+                }
+            )
+        order_mode = str(getattr(args, "end_no_order", "no-ask-low") or "no-ask-low")
+        candidates.sort(key=lambda item: end_no_queue_sort_key(item, order_mode))
+        public = [
+            {
+                "word": item["word"],
+                "ticker": item["ticker"],
+                "no_ask": item.get("no_ask"),
+                "yes_cents": item.get("yes_guard"),
+            }
+            for item in candidates
+        ]
+        return {
+            "candidates": public,
+            "_markets": candidates,
+            "skipped": skipped,
+            "count": len(public),
+            "words": self.remaining_rows(),
+        }
+
+    def sweep_nos(
+        self,
+        *,
+        live: bool = False,
+        count_no: int = 1,
+        slippage_no: int = 60,
+    ) -> dict[str, Any]:
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import (
+            flush_deferred_logs,
+            make_client,
+            place_order_for_market,
+        )
+
+        preview = self.end_preview()
+        with self.lock:
+            args = self.args
+        if args is None:
+            raise SportsError("pick a mention market first")
+        count = max(1, min(1000, int(count_no)))
+        slip = max(0, min(99, int(slippage_no)))
+        args.live = bool(live)
+        args.brute_force = False
+        args.brute_price = None
+        args.count = count
+        args.count_no = count
+        args.slippage_cents = slip
+        args.slippage_no_cents = slip
+        client = None
+        if live:
+            client = make_client(
+                args._auth_api_key_id,
+                args._auth_private_key_file,
+                rest_host=args.api_host,
+            )
+        orders: list[dict[str, Any]] = []
+        for item in preview.get("_markets") or []:
+            market = item["market"]
+            ticker = str(item.get("ticker") or "")
+            ok, status, details = place_order_for_market(
+                client=client,
+                args=args,
+                market=market,
+                side="no",
+                action="command-deck-end-no",
+                trigger="command-deck-sweep-nos",
+                trade_action="buy",
+                count_override=count,
+            )
+            self.drop_ticker(ticker, "end_no")
+            orders.append(
+                {
+                    "ok": bool(ok),
+                    "word": item.get("word"),
+                    "ticker": ticker,
+                    "status": str(status or ""),
+                    "filled_count": details.get("filled_count") if isinstance(details, dict) else None,
+                }
+            )
+        flush_deferred_logs(args, reason="command-deck-end-no")
+        queued = len(orders)
+        skipped = preview.get("skipped") or []
+        return {
+            "ok": True,
+            "live": bool(live),
+            "count": count,
+            "queued": queued,
+            "skipped": skipped,
+            "orders": orders,
+            "removed": queued,
+            "words": self.remaining_rows(),
+            "status": (
+                f"SWEEP NOS queued BUY NO x{count} for {queued}; "
+                f"skipped={len(skipped)}"
+            ),
+        }
+
+    @staticmethod
+    def _yes_high_cents(quote: dict) -> int | None:
+        from kalshi_broadcast_word_trader import quote_yes_guard_cents
+
+        vals: list[int] = []
+        guard = quote_yes_guard_cents(quote)
+        if guard is not None:
+            vals.append(int(guard))
+        for key in ("yes_ask_cents", "yes_bid_cents", "mid_yes_cents"):
+            raw = quote.get(key)
+            if isinstance(raw, bool):
+                continue
+            if isinstance(raw, (int, float)):
+                vals.append(int(round(raw)))
+        return max(vals) if vals else None
+
+    def prune_finished(
+        self,
+        yes_at_cents: int = AUTO_FINISH_YES_AT_CENTS,
+        no_at_cents: int = AUTO_FINISH_NO_AT_CENTS,
+    ) -> list[dict[str, object]]:
+        """Drop YES>=99c and YES<=1c (NO finished), same as CLI auto-finish."""
+        with self.lock:
+            args = self.args
+            markets = list(self.markets.items())
+        if args is None:
+            return []
+        from kalshi_broadcast_word_trader import (
+            latest_quote_for_market,
+            quote_yes_low_finish_cents,
+        )
+
+        dropped: list[dict[str, object]] = []
+        quotes: dict[str, dict] = {}
+        for key, market in markets:
+            try:
+                quote = latest_quote_for_market(args, market)
+            except Exception:
+                continue
+            quotes[key] = quote if isinstance(quote, dict) else {}
+            yes_high = self._yes_high_cents(quotes[key])
+            yes_low = quote_yes_low_finish_cents(quotes[key])
+            reason = ""
+            yes_cents: int | None = None
+            if yes_high is not None and int(yes_high) >= int(yes_at_cents):
+                reason = "yes_99"
+                yes_cents = int(yes_high)
+            elif yes_low is not None and int(yes_low) <= int(no_at_cents):
+                reason = "no_1"
+                yes_cents = int(yes_low)
+            if not reason:
+                continue
+            row = self.drop_ticker(key, reason)
+            if row:
+                dropped.append({**row, "reason": reason, "yes_cents": yes_cents})
+        with self.lock:
+            self.last_quotes = quotes
+        return dropped
+
+    def prune_finished_yes(self, at_cents: int = AUTO_FINISH_YES_AT_CENTS) -> list[dict[str, object]]:
+        return self.prune_finished(yes_at_cents=at_cents)
+
     def quote(self, ticker: str) -> dict[str, Any]:
         _ensure_repo_path()
         from kalshi_broadcast_word_trader import latest_quote_for_market, market_word
@@ -286,6 +553,7 @@ class WordSession:
         *,
         live: bool = False,
         brute_force: bool = False,
+        brute_price: int | None = None,
         count_yes: int = 1,
         slippage_yes: int = 60,
     ) -> dict[str, Any]:
@@ -305,7 +573,8 @@ class WordSession:
         if market is None or args is None:
             raise SportsError("pick a mention market first")
         args.live = bool(live)
-        args.brute_force = bool(brute_force)
+        args.brute_force = bool(brute_force) or brute_price is not None
+        args.brute_price = int(brute_price) if brute_price is not None else None
         args.count = count
         args.count_yes = count
         args.slippage_cents = slip
@@ -329,7 +598,12 @@ class WordSession:
         )
         flush_deferred_logs(args, reason="command-deck-yes")
         filled = details.get("filled_count") if isinstance(details, dict) else None
-        quote = self.quote(str(market.get("ticker") or ""))
+        ticker = str(market.get("ticker") or "")
+        try:
+            quote = self.quote(ticker)
+        except SportsError:
+            quote = {}
+        removed = self.drop_ticker(ticker, "heard")
         return {
             "ok": bool(ok),
             "live": bool(live),
@@ -340,6 +614,8 @@ class WordSession:
             "status": str(status or ""),
             "filled_count": filled,
             "book": quote.get("line"),
+            "removed": bool(removed),
+            "words": self.remaining_rows(),
             "log_file": getattr(args, "log_file", None),
             "api_log_file": getattr(args, "api_log_file", None),
             "details": details if isinstance(details, dict) else {},
@@ -363,6 +639,7 @@ def buy_yes(
     *,
     live: bool = False,
     brute_force: bool = False,
+    brute_price: int | None = None,
     count_yes: int = 1,
     slippage_yes: int = 60,
 ) -> dict[str, Any]:
@@ -373,6 +650,51 @@ def buy_yes(
         ticker,
         live=live,
         brute_force=brute_force,
+        brute_price=brute_price,
         count_yes=count_yes,
         slippage_yes=slippage_yes,
     )
+
+
+def disqualify(event_id: str, ticker: str) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    row = SESSION.drop_ticker(ticker, "disqualify")
+    if row is None:
+        raise SportsError("word is not on the pad")
+    return {
+        "ok": True,
+        "removed": True,
+        "reason": "disqualify",
+        "word": row.get("word") or "",
+        "ticker": row.get("ticker") or ticker,
+        "words": SESSION.remaining_rows(),
+    }
+
+
+def preview_end(event_id: str) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    body = SESSION.end_preview()
+    return {
+        "ok": True,
+        "count": body["count"],
+        "candidates": body["candidates"],
+        "skipped": body["skipped"],
+        "words": body["words"],
+    }
+
+
+def sweep_nos(
+    event_id: str,
+    *,
+    live: bool = False,
+    count_no: int = 1,
+    slippage_no: int = 60,
+) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    return SESSION.sweep_nos(live=live, count_no=count_no, slippage_no=slippage_no)

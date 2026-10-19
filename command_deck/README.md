@@ -5,21 +5,26 @@ Same phone UI as `command-deck`, wired to `kalshi_broadcast_word_trader.py`.
 ```bash
 pip install -e .
 python -m command_deck --word-trader
-python -m command_deck --word-trader --prod --brute-force
+python -m command_deck --word-trader --https
+python -m command_deck --word-trader --prod --brute-force --brute-price 90
 python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
+python -m command_deck --word-trader --cmd-line --dump-markets --refresh
+python -m command_deck --word-trader --https --event kxmelaniamention-26oct19
+python -m command_deck --word-trader --bid-refresh 5
 ```
 
 Open `http://<host>:18765`. Pick a mention event (e.g. `kxworldnewsmention-26oct14`).
 Letter buttons filter the compact word list. Tap a word, then **SUBMIT YES**.
+Submitted words leave the pad (same as CLI heard). YES at 99¢ and YES at 1¢ (NO finished) auto-drop.
 Count defaults to 1. DEMO prints the would-be BUY YES; LIVE needs `--prod` and keys.
 BRUTE uses the existing 97¢ IOC YES path; otherwise ask+slippage.
 
 ## HTTPS and login
 
-Single-operator PIN, no user table. `--https` also turns login on.
+Single-operator PIN, no user table. Login is **on by default**. `--https` also turns it on. `--no-login` disables it.
 
 ```bash
-python -m command_deck --word-trader --https --login
+python -m command_deck --word-trader --https
 ```
 
 On first run it prints a PIN once and writes only a hash to `~/.config/command-deck/pin.hash`. To set your own, export `COMMAND_DECK_PIN` (do not put it on the argv). Keep using that env, or the hash file.
@@ -32,7 +37,11 @@ python -m command_deck --word-trader --https \
   --ssl-keyfile /path/to/key.pem
 ```
 
-Then open `https://<host>:18765` and enter the PIN.
+Then open `https://<host>:18765` and enter the PIN. Cookies last 7 days. To force the login form again (same PIN):
+
+```bash
+python -m command_deck --word-trader --https --clear-auth
+```
 
 Per-submit logs (same files as `cmd_adv`):
 

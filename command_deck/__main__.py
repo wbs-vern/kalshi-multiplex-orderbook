@@ -46,6 +46,12 @@ def main() -> None:
         help="Optional mention filter for --dump-markets",
     )
     parser.add_argument(
+        "--event",
+        default=os.environ.get("COMMAND_DECK_EVENT", ""),
+        metavar="SERIES-EVENT",
+        help="Pin the UI to one mention event (skips the catalog scan)",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="Ignore mention cache and scan Kalshi again",
@@ -58,7 +64,27 @@ def main() -> None:
     parser.add_argument(
         "--brute-force",
         action="store_true",
-        help="Turn BRUTE on by default (97c IOC YES)",
+        help="Turn BRUTE on by default (97c IOC YES; override with --brute-price)",
+    )
+    parser.add_argument(
+        "--brute-price",
+        default=None,
+        metavar="CENTS",
+        help="IOC cents for BRUTE YES (`90` and `0.90` are 90¢). Implies --brute-force. Default 97.",
+    )
+    parser.add_argument(
+        "--count-yes",
+        type=int,
+        default=int(os.environ.get("COMMAND_DECK_COUNT_YES", "1")),
+        metavar="N",
+        help="Default BUY YES size in the UI and desktop argv (default 1)",
+    )
+    parser.add_argument(
+        "--count-no",
+        type=int,
+        default=int(os.environ.get("COMMAND_DECK_COUNT_NO", "1")),
+        metavar="N",
+        help="Default BUY NO / SWEEP NOS size in the UI and desktop argv (default 1)",
     )
     parser.add_argument(
         "--slippage-yes",
@@ -75,9 +101,17 @@ def main() -> None:
         help="Default NO slippage cents in the UI (default 60)",
     )
     parser.add_argument(
+        "--bid-refresh",
+        type=int,
+        default=int(os.environ.get("COMMAND_DECK_BID_REFRESH", "5")),
+        metavar="SEC",
+        help="Repaint chip YES asks every N seconds (default 5; 0 = with prune)",
+    )
+    parser.add_argument(
         "--login",
-        action="store_true",
-        help="Require the single-operator PIN (also implied by --https)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Require the single-operator PIN (default on; --https also implies it)",
     )
     parser.add_argument(
         "--https",
@@ -94,15 +128,45 @@ def main() -> None:
         default=os.environ.get("COMMAND_DECK_SSL_KEYFILE", ""),
         help="PEM private key for --https",
     )
+    parser.add_argument(
+        "--clear-auth",
+        action="store_true",
+        help="Invalidate existing login cookies so the browser must PIN again",
+    )
     args = parser.parse_args()
     if args.sports_trader:
         os.environ["COMMAND_DECK_MODE"] = "sports"
     else:
         os.environ["COMMAND_DECK_MODE"] = "word"
+    if args.brute_price is not None:
+        from command_deck.word import parse_deck_brute_price
+
+        try:
+            args.brute_price = parse_deck_brute_price(str(args.brute_price))
+        except Exception as exc:
+            parser.error(str(exc))
+        args.brute_force = True
+    if str(args.event or "").strip():
+        from command_deck.sports import SportsError, validate_game_id
+
+        try:
+            args.event = validate_game_id(str(args.event))
+        except SportsError as exc:
+            parser.error(str(exc))
+        os.environ["COMMAND_DECK_EVENT"] = args.event
+    else:
+        os.environ.pop("COMMAND_DECK_EVENT", None)
     os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
     os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
+    if args.brute_price is not None:
+        os.environ["COMMAND_DECK_BRUTE_PRICE"] = str(int(args.brute_price))
+    else:
+        os.environ.pop("COMMAND_DECK_BRUTE_PRICE", None)
+    os.environ["COMMAND_DECK_COUNT_YES"] = str(max(1, min(1000, int(args.count_yes))))
+    os.environ["COMMAND_DECK_COUNT_NO"] = str(max(1, min(1000, int(args.count_no))))
     os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
     os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
+    os.environ["COMMAND_DECK_BID_REFRESH"] = str(max(0, min(60, int(args.bid_refresh))))
     if args.cmd_line or args.dump_markets:
         if not args.dump_markets:
             parser.error("--cmd-line currently supports --dump-markets")
@@ -121,6 +185,13 @@ def main() -> None:
             print("self-signed TLS cert:", ssl_certfile)
     elif args.login:
         os.environ["COMMAND_DECK_AUTH"] = "1"
+    else:
+        os.environ["COMMAND_DECK_AUTH"] = "0"
+    if args.clear_auth:
+        from command_deck.auth import clear_auth
+
+        clear_auth()
+        print("CommandDeck login cookies cleared; PIN again")
     if os.environ.get("COMMAND_DECK_AUTH") == "1":
         from command_deck.auth import ensure_pin
 

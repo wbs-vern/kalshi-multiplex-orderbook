@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0b1220" />
     <title>CommandDeck</title>
-    <link rel="stylesheet" href="/static/styles.css?v=word15" />
+    <link rel="stylesheet" href="/static/styles.css?v=word33" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
     <script>
       (function () {
@@ -47,6 +47,7 @@
         <button type="button" id="favesBtn" class="sports-only">FAVES</button>
         <button type="button" id="cacheBtn" class="sports-only">CACHE</button>
         <button type="button" id="listBtn" class="sports-only">LIST</button>
+        <button type="button" id="refreshMentionsBtn" class="word-only">REFRESH</button>
         <button type="button" id="demoBtn" class="word-only">DEMO</button>
         <button type="button" id="startBtn">START GAME</button>
         <button type="button" id="stopBtn">STOP</button>
@@ -61,17 +62,17 @@
         </label>
       </section>
       <section class="toolbar run-opts word-only" id="wordOpts">
-        <label class="opt">count
+        <label class="opt">cnt y
           <input id="countYes" type="number" min="1" max="1000" value="1" />
         </label>
-        <label class="opt word-extra" hidden>no
+        <label class="opt">cnt n
           <input id="countNo" type="number" min="1" max="1000" value="1" />
         </label>
         <button type="button" id="bruteBtn">BRUTE</button>
-        <label class="opt" id="slipYesWrap">slip yes
+        <label class="opt" id="slipYesWrap">slip y
           <input id="slipYes" type="number" min="0" max="99" value="60" />
         </label>
-        <label class="opt" id="slipNoWrap">slip no
+        <label class="opt" id="slipNoWrap">slip n
           <input id="slipNo" type="number" min="0" max="99" value="60" />
         </label>
       </section>
@@ -88,6 +89,9 @@
           <button type="button" id="wordsBackBtn">MARKETS</button>
           <button type="button" id="letterBack">⌫</button>
           <button type="button" id="letterClear">CLEAR</button>
+          <button type="button" id="disqualifyBtn">DISQUALIFY</button>
+          <button type="button" id="sweepNosBtn">SWEEP NOS</button>
+          <button type="button" id="sortBtn">YES↓</button>
           <p id="wordPrefix" class="term-title">letters</p>
         </div>
         <div id="letterRow" class="leagues" aria-label="letters"></div>
@@ -109,6 +113,6 @@
     </div>
     <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
-    <script src="/static/app.js?v=word15"></script>
+    <script src="/static/app.js?v=word33"></script>
   </body>
 </html>

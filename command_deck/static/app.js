@@ -38,8 +38,10 @@ const slipNoWrap = document.getElementById("slipNoWrap");
 const demoBtn = document.getElementById("demoBtn");
 const stopBtn = document.getElementById("stopBtn");
 let bruteForce = false;
+let brutePrice = 97;
 let MODE = "sports";
 let LIVE_OK = false;
+let pinnedEvent = "";
 let liveMode = false;
 let wordPrefix = "";
 let wordRows = [];
@@ -47,6 +49,15 @@ let pendingWord = null;
 let quoteTimer = 0;
 let submitting = false;
 let heardByTicker = {};
+let wordSort = "yes";
+let bidRefreshMs = 5000;
+let lastBidPaint = 0;
+let disqualifyMode = false;
+const disqualifyBtn = document.getElementById("disqualifyBtn");
+const sortBtn = document.getElementById("sortBtn");
+const sweepNosBtn = document.getElementById("sweepNosBtn");
+let sweepArmed = false;
+let sweepTimer = 0;
 const venues = { kalshi: true, polymarket: true };
 let termWs = null;
 let term = null;
@@ -329,23 +340,24 @@ function renderGames() {
       setActive();
       renderGames();
       termLog("picked " + gameVenueLine(game));
-      if (MODE === "word") loadWords(game);
     });
     gamesEl.appendChild(btn);
   }
 }
 
-async function loadGames() {
+async function loadGames(refresh) {
   const cacheKey = MODE === "word" ? "mentions" : league;
-  if (catalogByLeague[cacheKey]) {
+  if (refresh) delete catalogByLeague[cacheKey];
+  if (!refresh && catalogByLeague[cacheKey]) {
     games = catalogByLeague[cacheKey];
     renderFavorites();
     renderGames();
+    if (MODE === "word") focusPinnedEvent();
     return;
   }
   gamesEl.textContent = MODE === "word" ? "scanning Kalshi mentions…" : "loading…";
   const url = MODE === "word"
-    ? "/api/mentions"
+    ? ("/api/mentions" + (refresh ? "?refresh=1" : ""))
     : "/api/sports/games?league=" + encodeURIComponent(league);
   let tick = 0;
   const timer = MODE === "word"
@@ -365,9 +377,11 @@ async function loadGames() {
     renderFavorites();
     renderGames();
     if (MODE === "word") {
+      focusPinnedEvent();
       termLog(
         "mentions " + games.length
           + (data.cached ? " cache" : "")
+          + (data.pinned ? (" pinned=" + data.pinned) : "")
           + " scanned=" + (data.scanned ?? "?")
           + " series=" + (data.series ?? "?")
           + " aborted=" + Boolean(data.aborted)
@@ -449,6 +463,15 @@ function requireGame() {
   return null;
 }
 
+const refreshMentionsBtn = document.getElementById("refreshMentionsBtn");
+if (refreshMentionsBtn) {
+  refreshMentionsBtn.addEventListener("click", async () => {
+    if (MODE !== "word") return;
+    termLog("refreshing mention catalog…");
+    await loadGames(true);
+  });
+}
+
 document.getElementById("cacheBtn").addEventListener("click", () => {
   const game = requireGame();
   if (!game) return;
@@ -478,16 +501,46 @@ function wordOptions() {
   if (countNoEl) countNoEl.value = String(count_no);
   if (slipYesEl) slipYesEl.value = String(slippage_yes);
   if (slipNoEl) slipNoEl.value = String(slippage_no);
-  return { count_yes, count_no, slippage_yes, slippage_no, brute_force: bruteForce };
+  return {
+    count_yes,
+    count_no,
+    slippage_yes,
+    slippage_no,
+    brute_force: bruteForce,
+    brute_price: bruteForce ? brutePrice : null,
+  };
+}
+
+function applyEventPin(event) {
+  pinnedEvent = String(event || "").trim().toLowerCase();
+  if (filterEl) {
+    filterEl.hidden = Boolean(pinnedEvent);
+    if (pinnedEvent) filterEl.value = pinnedEvent;
+  }
+}
+
+function focusPinnedEvent() {
+  if (!pinnedEvent || !games.length) return;
+  selected = games.find((game) => game.id === pinnedEvent) || games[0];
+  setActive();
+  renderGames();
 }
 
 function applyTradeDefaults(data) {
   bruteForce = Boolean(data && data.brute_force);
+  const price = Number(data && data.brute_price);
+  if (Number.isFinite(price) && price >= 1 && price <= 97) brutePrice = Math.round(price);
+  const countYes = Number(data && data.count_yes);
+  const countNo = Number(data && data.count_no);
+  if (countYesEl && Number.isFinite(countYes)) countYesEl.value = String(Math.max(1, Math.min(1000, countYes)));
+  if (countNoEl && Number.isFinite(countNo)) countNoEl.value = String(Math.max(1, Math.min(1000, countNo)));
   const yes = Number(data && data.slippage_yes);
   const no = Number(data && data.slippage_no);
   if (slipYesEl && Number.isFinite(yes)) slipYesEl.value = String(Math.max(0, Math.min(99, yes)));
   if (slipNoEl && Number.isFinite(no)) slipNoEl.value = String(Math.max(0, Math.min(99, no)));
   if (slipEl && Number.isFinite(yes)) slipEl.value = String(Math.max(0, Math.min(99, yes)));
+  const refresh = Number(data && data.bid_refresh);
+  if (Number.isFinite(refresh)) bidRefreshMs = Math.max(0, Math.min(60, refresh)) * 1000;
 }
 
 function syncBruteUi() {
@@ -495,7 +548,7 @@ function syncBruteUi() {
   if (bruteBtnSports) bruteBtnSports.classList.toggle("on", bruteForce);
   if (slipWrap) slipWrap.style.display = bruteForce ? "none" : "flex";
   if (slipYesWrap) slipYesWrap.style.display = bruteForce ? "none" : "flex";
-  if (slipNoWrap) slipNoWrap.style.display = bruteForce ? "none" : "flex";
+  if (slipNoWrap) slipNoWrap.style.display = "flex";
 }
 
 function ensureTerm() {
@@ -611,6 +664,13 @@ function setLiveMode(on) {
   termLog(liveMode ? "LIVE orders" : "DEMO — shows what would be submitted");
 }
 
+function startPhonePad(live) {
+  const game = requireGame();
+  if (!game) return;
+  setLiveMode(Boolean(live) && LIVE_OK);
+  loadWords(game);
+}
+
 document.getElementById("startBtn").addEventListener("click", async () => {
   try {
     if (MODE === "word") {
@@ -618,7 +678,8 @@ document.getElementById("startBtn").addEventListener("click", async () => {
         termLog("! LIVE is disabled; relaunch with command-deck --prod");
         return;
       }
-      setLiveMode(true);
+      if (isPhone()) startPhonePad(true);
+      else await startWord(true);
     } else {
       await startSports();
     }
@@ -627,17 +688,27 @@ document.getElementById("startBtn").addEventListener("click", async () => {
   }
 });
 
-if (demoBtn) demoBtn.addEventListener("click", () => {
-  setLiveMode(false);
+if (demoBtn) demoBtn.addEventListener("click", async () => {
+  try {
+    if (MODE === "word" && isPhone()) startPhonePad(false);
+    else await startWord(false);
+  } catch (err) {
+    termLog("! " + String(err));
+  }
 });
 
 async function stopTrader() {
-  await fetch("/api/sports/stop", { method: "POST" });
+  closeWordPad();
+  await fetch("/api/sports/stop", { method: "POST" }).catch(() => {});
   started = null;
+  selected = null;
   setActive();
   if (termWs) try { termWs.close(); } catch {}
   hideTermFull();
-  termLog("stopped trader");
+  if (MODE === "word") setLiveMode(false);
+  if (MODE === "word") focusPinnedEvent();
+  else renderGames();
+  termLog(pinnedEvent ? ("stopped — pinned " + pinnedEvent + ", tap DEMO") : "stopped — pick a mention, then DEMO");
 }
 stopBtn.addEventListener("click", stopTrader);
 const termStopBtn = document.getElementById("termStopBtn");
@@ -701,6 +772,7 @@ async function boot() {
     const data = await res.json();
     applyMode(data.mode || "sports", data.live);
     applyTradeDefaults(data);
+    applyEventPin(data.event);
   } catch {
     applyMode("sports", false);
   }
@@ -713,9 +785,11 @@ async function boot() {
   if (MODE === "word") setLiveMode(false);
   termLog(
     MODE === "word"
-      ? (LIVE_OK
-        ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
-        : "pick a mention, tap letters/words, SUBMIT YES (demo). LIVE needs command-deck --prod")
+      ? (pinnedEvent
+        ? ("pinned " + pinnedEvent + " — tap DEMO")
+        : (LIVE_OK
+          ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
+          : "pick a mention, tap letters/words, SUBMIT YES (demo). LIVE needs command-deck --prod"))
       : "filter, pick a game, then CACHE / LIST / START GAME"
   );
 }
@@ -739,6 +813,34 @@ function stopQuotePoll() {
   quoteTimer = 0;
 }
 
+function applyWordsPayload(data, noteDropped) {
+  const rows = data && data.words ? data.words : [];
+  const prevCount = wordRows.length;
+  wordRows = rows;
+  const keep = new Set(rows.map((row) => String(row.ticker || "").toUpperCase()));
+  let lost = false;
+  if (pendingWord && !keep.has(String(pendingWord.ticker || "").toUpperCase())) {
+    pendingWord = null;
+    lost = true;
+  }
+  const dropped = (data && data.dropped) || [];
+  const now = Date.now();
+  const due = lastBidPaint === 0 || bidRefreshMs === 0 || now - lastBidPaint >= bidRefreshMs;
+  if (lost || dropped.length || rows.length !== prevCount || due) {
+    lastBidPaint = now;
+    renderWordPad();
+  }
+  if (noteDropped && dropped.length) {
+    const bits = dropped.map((row) => {
+      const name = row.word || row.ticker;
+      const cents = row.yes_cents;
+      if (row.reason === "no_1") return name + " NO YES=" + (cents ?? 1) + "c";
+      return name + " YES=" + (cents ?? 99) + "c";
+    });
+    setOrderStatus("dropped " + bits.join(", ") + " · " + rows.length + " left");
+  }
+}
+
 async function refreshQuote() {
   if (submitting || !selected || !pendingWord) return;
   try {
@@ -759,10 +861,38 @@ async function refreshQuote() {
   }
 }
 
+async function refreshPad() {
+  if (!selected) return;
+  try {
+    const res = await fetch(
+      "/api/mentions/" + encodeURIComponent(selected.id) + "/prune"
+      + (wordPrefix ? ("?prefix=" + encodeURIComponent(wordPrefix)) : "")
+    );
+    const data = await res.json();
+    if (!res.ok) {
+      stopQuotePoll();
+      setOrderStatus("! " + apiDetail(data, "prune failed") + " — polling stopped");
+      return;
+    }
+    if (data.empty) {
+      stopQuotePoll();
+      applyWordsPayload(data, false);
+      setOrderStatus(data.detail || "no active markets (ended?)");
+      return;
+    }
+    applyWordsPayload(data, true);
+  } catch (err) {
+    stopQuotePoll();
+    setOrderStatus("! " + String(err) + " — polling stopped");
+    return;
+  }
+  if (pendingWord) await refreshQuote();
+}
+
 function startQuotePoll() {
   if (quoteTimer) return;
-  refreshQuote();
-  quoteTimer = setInterval(refreshQuote, 500);
+  refreshPad();
+  quoteTimer = setInterval(refreshPad, 500);
 }
 
 function closeWordPad() {
@@ -772,7 +902,11 @@ function closeWordPad() {
   wordPrefix = "";
   wordRows = [];
   pendingWord = null;
+  lastBidPaint = 0;
   heardByTicker = {};
+  disqualifyMode = false;
+  if (disqualifyBtn) disqualifyBtn.classList.remove("on");
+  disarmSweep();
   fetch("/api/word/stop", { method: "POST" }).catch(() => {});
 }
 
@@ -781,10 +915,29 @@ function showWordPad() {
   if (wordPad) wordPad.hidden = false;
 }
 
+function apiDetail(data, fallback) {
+  const detail = data && data.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail[0]) return detail[0].msg || String(detail[0]);
+  return fallback;
+}
+
 function filteredRows() {
   const needle = wordPrefix.toLowerCase();
-  if (!needle) return wordRows;
-  return wordRows.filter((row) => row.word.toLowerCase().startsWith(needle));
+  const rows = needle
+    ? wordRows.filter((row) => row.word.toLowerCase().startsWith(needle))
+    : wordRows.slice();
+  if (wordSort === "yes") {
+    rows.sort((a, b) => {
+      const left = Number.isFinite(Number(a.yes_ask)) ? Number(a.yes_ask) : -1;
+      const right = Number.isFinite(Number(b.yes_ask)) ? Number(b.yes_ask) : -1;
+      if (right !== left) return right - left;
+      return String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" });
+    });
+  } else {
+    rows.sort((a, b) => String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" }));
+  }
+  return rows;
 }
 
 function rowNeed(row) {
@@ -796,10 +949,18 @@ function rowHeard(row) {
   return heardByTicker[row.ticker] || 0;
 }
 
+function rowAsk(row) {
+  const ask = Number(row && row.yes_ask);
+  return Number.isFinite(ask) ? String(Math.round(ask)) : "";
+}
+
 function rowLabel(row) {
   const need = rowNeed(row);
-  if (need < 2) return row.word;
-  return row.word + "  " + rowHeard(row) + "/" + need;
+  const ask = rowAsk(row);
+  let text = row.word;
+  if (need >= 2) text += "  " + rowHeard(row) + "/" + need;
+  if (ask) text += "  " + ask;
+  return text;
 }
 
 function nextLetterButtons(rows) {
@@ -820,7 +981,16 @@ function nextLetterButtons(rows) {
 function renderWordPad() {
   const rows = filteredRows();
   if (wordPrefixEl) {
-    wordPrefixEl.textContent = wordPrefix ? ("prefix " + wordPrefix) : (rows.length + " words");
+    if (disqualifyMode) {
+      wordPrefixEl.textContent = wordPrefix ? ("disqualify mode · " + wordPrefix) : "disqualify mode";
+    } else {
+      wordPrefixEl.textContent = wordPrefix ? ("prefix " + wordPrefix) : (rows.length + " words");
+    }
+  }
+  if (disqualifyBtn) disqualifyBtn.classList.toggle("on", disqualifyMode);
+  if (sortBtn) {
+    sortBtn.textContent = wordSort === "yes" ? "YES↓" : "A-Z";
+    sortBtn.classList.toggle("on", wordSort === "yes");
   }
   if (letterRow) {
     letterRow.innerHTML = "";
@@ -845,13 +1015,21 @@ function renderWordPad() {
       btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
+        if (sweepArmed) {
+          disarmSweep();
+          setOrderStatus("SWEEP NOS cancelled");
+        }
+        if (disqualifyMode) {
+          disqualifyWord(row);
+          return;
+        }
         pendingWord = row;
         renderWordPad();
       });
       wordList.appendChild(btn);
     }
   }
-  if (submitRow) submitRow.hidden = !pendingWord;
+  if (submitRow) submitRow.hidden = disqualifyMode || !pendingWord;
   if (submitYes && pendingWord) {
     const need = rowNeed(pendingWord);
     const heard = rowHeard(pendingWord);
@@ -861,8 +1039,6 @@ function renderWordPad() {
       submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
     }
   }
-  if (pendingWord) startQuotePoll();
-  else stopQuotePoll();
 }
 
 async function loadWords(game) {
@@ -872,21 +1048,161 @@ async function loadWords(game) {
   pendingWord = null;
   wordRows = [];
   heardByTicker = {};
+  disqualifyMode = false;
+  if (disqualifyBtn) disqualifyBtn.classList.remove("on");
+  disarmSweep();
   renderWordPad();
   setOrderStatus("loading words for " + game.id + " …");
   try {
     const res = await fetch("/api/mentions/" + encodeURIComponent(game.id) + "/words");
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "words failed");
-    wordRows = data.words || [];
-    renderWordPad();
+    if (!res.ok) throw new Error(apiDetail(data, "words failed"));
+    if (data.empty) {
+      applyWordsPayload(data, false);
+      setOrderStatus(data.detail || "no active markets (ended?)");
+      return;
+    }
+    applyWordsPayload(data, false);
     const ws = "WS " + (data.ws_ready ?? "?") + "/" + (data.ws_total ?? "?");
     const auth = data.auth ? (" · " + data.auth) : "";
     const err = data.ws_error ? (" · " + data.ws_error) : "";
     setOrderStatus(wordRows.length + " words · " + ws + auth + err + " · tap a letter or a word");
+    startQuotePoll();
+  } catch (err) {
+    stopQuotePoll();
+    setOrderStatus("! " + String(err));
+  }
+}
+
+async function disqualifyWord(row) {
+  if (!selected || !row) return;
+  try {
+    const res = await fetch("/api/word/disqualify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ market: selected.id, ticker: row.ticker }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "disqualify failed");
+    applyWordsPayload(data, false);
+    setOrderStatus(
+      "disqualified " + (data.word || row.word)
+      + " · no YES/NO · " + ((data.words || wordRows).length) + " left"
+    );
   } catch (err) {
     setOrderStatus("! " + String(err));
   }
+}
+
+function disarmSweep() {
+  sweepArmed = false;
+  if (sweepTimer) clearTimeout(sweepTimer);
+  sweepTimer = 0;
+  if (sweepNosBtn) {
+    sweepNosBtn.classList.remove("on");
+    sweepNosBtn.textContent = "SWEEP NOS";
+  }
+}
+
+async function armSweepNos() {
+  if (!selected) return;
+  const res = await fetch(
+    "/api/mentions/" + encodeURIComponent(selected.id) + "/end-preview"
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(apiDetail(data, "end preview failed"));
+  const n = Number(data.count) || 0;
+  const names = (data.candidates || []).map((row) => row.word).join(", ");
+  const skipped = (data.skipped || []).length;
+  if (n < 1) {
+    disarmSweep();
+    setOrderStatus("SWEEP NOS: nothing left (skipped " + skipped + ")");
+    return;
+  }
+  sweepArmed = true;
+  if (sweepNosBtn) {
+    sweepNosBtn.classList.add("on");
+    sweepNosBtn.textContent = "CONFIRM " + n + " NOS";
+  }
+  if (sweepTimer) clearTimeout(sweepTimer);
+  sweepTimer = setTimeout(() => {
+    disarmSweep();
+    setOrderStatus("SWEEP NOS disarmed — tap again to arm");
+  }, 15000);
+  const opts = wordOptions();
+  setOrderStatus(
+    "SWEEP NOS armed — tap CONFIRM within 15s to BUY NO x" + opts.count_no
+    + (liveMode ? " LIVE" : " DEMO")
+    + " on: " + names
+    + (skipped ? (" (skipped " + skipped + ")") : "")
+  );
+}
+
+async function confirmSweepNos() {
+  if (!selected) return;
+  const opts = wordOptions();
+  submitting = true;
+  setOrderStatus((liveMode ? "LIVE " : "DEMO ") + "SWEEP NOS…");
+  try {
+    const res = await fetch("/api/word/sweep-nos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        market: selected.id,
+        live: liveMode,
+        count_no: opts.count_no,
+        slippage_no: opts.slippage_no,
+        confirm: true,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(apiDetail(data, "sweep failed"));
+    applyWordsPayload(data, false);
+    setOrderStatus(
+      (data.live ? "LIVE " : "DEMO ") + (data.status || "swept")
+      + (data.orders && data.orders.length
+        ? ("\n" + data.orders.map((row) => row.word + " " + row.status).join("\n"))
+        : "")
+    );
+  } finally {
+    submitting = false;
+    disarmSweep();
+  }
+}
+
+if (sweepNosBtn) {
+  sweepNosBtn.addEventListener("click", async () => {
+    if (submitting) return;
+    try {
+      if (sweepArmed) await confirmSweepNos();
+      else await armSweepNos();
+    } catch (err) {
+      disarmSweep();
+      setOrderStatus("! " + String(err));
+    }
+  });
+}
+
+if (sortBtn) {
+  sortBtn.addEventListener("click", () => {
+    wordSort = wordSort === "yes" ? "alpha" : "yes";
+    lastBidPaint = 0;
+    renderWordPad();
+  });
+}
+
+if (disqualifyBtn) {
+  disqualifyBtn.addEventListener("click", () => {
+    disarmSweep();
+    disqualifyMode = !disqualifyMode;
+    pendingWord = null;
+    renderWordPad();
+    setOrderStatus(
+      disqualifyMode
+        ? "disqualify mode — tap a word to remove it (no YES/NO)"
+        : "tap a letter or a word"
+    );
+  });
 }
 
 if (document.getElementById("wordsBackBtn")) {
@@ -927,7 +1243,7 @@ if (submitYes) {
     setOrderStatus(
       (liveMode ? "LIVE " : "DEMO ") + "BUY YES " + pendingWord.word
       + " x" + opts.count_yes
-      + (opts.brute_force ? " brute 97c" : " slip " + opts.slippage_yes + "c")
+      + (opts.brute_force ? (" brute " + (opts.brute_price || brutePrice) + "c") : " slip " + opts.slippage_yes + "c")
     );
     try {
       const res = await fetch("/api/word/buy", {
@@ -938,6 +1254,7 @@ if (submitYes) {
           ticker: pendingWord.ticker,
           live: liveMode,
           brute_force: opts.brute_force,
+          brute_price: opts.brute_price,
           count_yes: opts.count_yes,
           slippage_yes: opts.slippage_yes,
         }),
@@ -945,10 +1262,18 @@ if (submitYes) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "buy failed");
       const fill = data.filled_count == null ? "?" : data.filled_count;
+      const bought = pendingWord;
+      if (Array.isArray(data.words)) applyWordsPayload(data, false);
+      else if (bought) {
+        wordRows = wordRows.filter((row) => row.ticker !== bought.ticker);
+        pendingWord = null;
+        renderWordPad();
+      }
       setOrderStatus(
         (data.live ? "LIVE " : "DEMO ") + data.status
         + "\nfilled " + fill + " / " + data.count
         + (data.book ? ("\n" + data.book) : "")
+        + (bought ? ("\nremoved " + bought.word) : "")
       );
     } catch (err) {
       setOrderStatus("! " + String(err));
