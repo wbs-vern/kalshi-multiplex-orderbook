@@ -76,8 +76,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--login",
-        action="store_true",
-        help="Require the single-operator PIN (also implied by --https)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Require the single-operator PIN (default on; --https also implies it)",
     )
     parser.add_argument(
         "--https",
@@ -121,6 +122,8 @@ def main() -> None:
             print("self-signed TLS cert:", ssl_certfile)
     elif args.login:
         os.environ["COMMAND_DECK_AUTH"] = "1"
+    else:
+        os.environ["COMMAND_DECK_AUTH"] = "0"
     if os.environ.get("COMMAND_DECK_AUTH") == "1":
         from command_deck.auth import ensure_pin
 

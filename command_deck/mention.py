@@ -174,6 +174,9 @@ class WordSession:
         ).strip()
         try:
             markets = load_current_markets(None, args)
+        except SystemExit as exc:
+            # CLI exits on an empty ticker filter; the pad must 400, not crash uvicorn.
+            raise SportsError(str(exc) or "no active markets") from exc
         except Exception as exc:  # noqa: BLE001
             raise SportsError(f"word dump failed: {exc}") from exc
 

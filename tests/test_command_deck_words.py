@@ -60,6 +60,7 @@ class TestWordBuyApi(unittest.TestCase):
     def setUp(self) -> None:
         os.environ["COMMAND_DECK_MODE"] = "word"
         os.environ["COMMAND_DECK_PROD"] = "0"
+        os.environ["COMMAND_DECK_AUTH"] = "0"
 
     def test_words_endpoint_and_demo_buy(self) -> None:
         try:
@@ -106,6 +107,49 @@ class TestWordBuyApi(unittest.TestCase):
             self.assertTrue(body["ok"])
             self.assertFalse(body["live"])
             self.assertIn("DRY RUN", body["status"])
+
+    def test_empty_market_filter_is_400_not_crash(self) -> None:
+        try:
+            from fastapi.testclient import TestClient
+            from command_deck.app import app
+            from command_deck.sports import SportsError
+        except ImportError:
+            self.skipTest("fastapi not installed")
+        err = SportsError(
+            "Market filter matched 0 active markets.\n"
+            "Filter prefix(es): KXBERNIEMENTION-26OCT18-"
+        )
+        with mock.patch("command_deck.app.load_event_words", side_effect=err):
+            client = TestClient(app)
+            res = client.get("/api/mentions/kxberniemention-26oct18/words")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("0 active markets", res.json()["detail"])
+
+    def test_open_turns_systemexit_into_sportserror(self) -> None:
+        from command_deck.mention import WordSession
+        from command_deck.sports import SportsError
+
+        session = WordSession()
+        fake_args = mock.Mock()
+        fake_args.log_file = None
+        fake_args.api_log_file = None
+        fake_args.kalshi_env = "prod"
+        with mock.patch(
+            "command_deck.mention._parse_trader_argv", return_value=fake_args
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.setup_runtime_api_helpers"
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.resolve_auth_settings"
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.load_current_markets",
+            side_effect=SystemExit(
+                "Market filter matched 0 active markets.\n"
+                "Filter prefix(es): KXBERNIEMENTION-26OCT18-"
+            ),
+        ):
+            with self.assertRaises(SportsError) as caught:
+                session.open("kxberniemention-26oct18")
+        self.assertIn("0 active markets", str(caught.exception))
 
     def test_live_buy_blocked_without_prod(self) -> None:
         try:

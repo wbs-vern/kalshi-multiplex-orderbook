@@ -67,6 +67,18 @@ class TestCommandDeckAuth(unittest.TestCase):
                 self.assertEqual(res.status_code, 200)
                 self.assertIn("LOG IN", res.text)
 
+    def test_main_defaults_to_login(self) -> None:
+        with mock.patch.dict(os.environ, {"COMMAND_DECK_AUTH": ""}, clear=False), mock.patch(
+            "sys.argv", ["command-deck", "--word-trader"]
+        ), mock.patch("uvicorn.run") as run, mock.patch(
+            "command_deck.auth.ensure_pin", return_value="TestPin12"
+        ):
+            from command_deck.__main__ import main
+
+            main()
+            self.assertEqual(os.environ.get("COMMAND_DECK_AUTH"), "1")
+            run.assert_called_once()
+
     def test_tls_san_skips_wildcard_bind(self) -> None:
         san = _san(["0.0.0.0", "127.0.0.1", "example.internal"])
         self.assertIn("DNS:localhost", san)
