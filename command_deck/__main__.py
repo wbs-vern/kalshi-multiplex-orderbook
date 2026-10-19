@@ -101,6 +101,13 @@ def main() -> None:
         help="Default NO slippage cents in the UI (default 60)",
     )
     parser.add_argument(
+        "--bid-refresh",
+        type=int,
+        default=int(os.environ.get("COMMAND_DECK_BID_REFRESH", "5")),
+        metavar="SEC",
+        help="Repaint chip YES bids every N seconds (default 5; 0 = with prune)",
+    )
+    parser.add_argument(
         "--login",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -159,6 +166,7 @@ def main() -> None:
     os.environ["COMMAND_DECK_COUNT_NO"] = str(max(1, min(1000, int(args.count_no))))
     os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
     os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
+    os.environ["COMMAND_DECK_BID_REFRESH"] = str(max(0, min(60, int(args.bid_refresh))))
     if args.cmd_line or args.dump_markets:
         if not args.dump_markets:
             parser.error("--cmd-line currently supports --dump-markets")

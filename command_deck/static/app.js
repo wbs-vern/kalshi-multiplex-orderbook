@@ -49,8 +49,12 @@ let pendingWord = null;
 let quoteTimer = 0;
 let submitting = false;
 let heardByTicker = {};
+let wordSort = "yes";
+let bidRefreshMs = 5000;
+let lastBidPaint = 0;
 let disqualifyMode = false;
 const disqualifyBtn = document.getElementById("disqualifyBtn");
+const sortBtn = document.getElementById("sortBtn");
 const sweepNosBtn = document.getElementById("sweepNosBtn");
 let sweepArmed = false;
 let sweepTimer = 0;
@@ -535,6 +539,8 @@ function applyTradeDefaults(data) {
   if (slipYesEl && Number.isFinite(yes)) slipYesEl.value = String(Math.max(0, Math.min(99, yes)));
   if (slipNoEl && Number.isFinite(no)) slipNoEl.value = String(Math.max(0, Math.min(99, no)));
   if (slipEl && Number.isFinite(yes)) slipEl.value = String(Math.max(0, Math.min(99, yes)));
+  const refresh = Number(data && data.bid_refresh);
+  if (Number.isFinite(refresh)) bidRefreshMs = Math.max(0, Math.min(60, refresh)) * 1000;
 }
 
 function syncBruteUi() {
@@ -809,13 +815,21 @@ function stopQuotePoll() {
 
 function applyWordsPayload(data, noteDropped) {
   const rows = data && data.words ? data.words : [];
+  const prevCount = wordRows.length;
   wordRows = rows;
   const keep = new Set(rows.map((row) => String(row.ticker || "").toUpperCase()));
+  let lost = false;
   if (pendingWord && !keep.has(String(pendingWord.ticker || "").toUpperCase())) {
     pendingWord = null;
+    lost = true;
   }
-  renderWordPad();
   const dropped = (data && data.dropped) || [];
+  const now = Date.now();
+  const due = lastBidPaint === 0 || bidRefreshMs === 0 || now - lastBidPaint >= bidRefreshMs;
+  if (lost || dropped.length || rows.length !== prevCount || due) {
+    lastBidPaint = now;
+    renderWordPad();
+  }
   if (noteDropped && dropped.length) {
     const bits = dropped.map((row) => {
       const name = row.word || row.ticker;
@@ -888,6 +902,7 @@ function closeWordPad() {
   wordPrefix = "";
   wordRows = [];
   pendingWord = null;
+  lastBidPaint = 0;
   heardByTicker = {};
   disqualifyMode = false;
   if (disqualifyBtn) disqualifyBtn.classList.remove("on");
@@ -909,8 +924,20 @@ function apiDetail(data, fallback) {
 
 function filteredRows() {
   const needle = wordPrefix.toLowerCase();
-  if (!needle) return wordRows;
-  return wordRows.filter((row) => row.word.toLowerCase().startsWith(needle));
+  const rows = needle
+    ? wordRows.filter((row) => row.word.toLowerCase().startsWith(needle))
+    : wordRows.slice();
+  if (wordSort === "yes") {
+    rows.sort((a, b) => {
+      const left = Number.isFinite(Number(a.yes_bid)) ? Number(a.yes_bid) : -1;
+      const right = Number.isFinite(Number(b.yes_bid)) ? Number(b.yes_bid) : -1;
+      if (right !== left) return right - left;
+      return String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" });
+    });
+  } else {
+    rows.sort((a, b) => String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" }));
+  }
+  return rows;
 }
 
 function rowNeed(row) {
@@ -922,10 +949,18 @@ function rowHeard(row) {
   return heardByTicker[row.ticker] || 0;
 }
 
+function rowBid(row) {
+  const bid = Number(row && row.yes_bid);
+  return Number.isFinite(bid) ? String(Math.round(bid)) : "";
+}
+
 function rowLabel(row) {
   const need = rowNeed(row);
-  if (need < 2) return row.word;
-  return row.word + "  " + rowHeard(row) + "/" + need;
+  const bid = rowBid(row);
+  let text = row.word;
+  if (need >= 2) text += "  " + rowHeard(row) + "/" + need;
+  if (bid) text += "  " + bid;
+  return text;
 }
 
 function nextLetterButtons(rows) {
@@ -953,6 +988,10 @@ function renderWordPad() {
     }
   }
   if (disqualifyBtn) disqualifyBtn.classList.toggle("on", disqualifyMode);
+  if (sortBtn) {
+    sortBtn.textContent = wordSort === "yes" ? "YES↓" : "A-Z";
+    sortBtn.classList.toggle("on", wordSort === "yes");
+  }
   if (letterRow) {
     letterRow.innerHTML = "";
     for (const ch of nextLetterButtons(rows)) {
@@ -1141,6 +1180,14 @@ if (sweepNosBtn) {
       disarmSweep();
       setOrderStatus("! " + String(err));
     }
+  });
+}
+
+if (sortBtn) {
+  sortBtn.addEventListener("click", () => {
+    wordSort = wordSort === "yes" ? "alpha" : "yes";
+    lastBidPaint = 0;
+    renderWordPad();
   });
 }
 

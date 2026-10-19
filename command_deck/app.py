@@ -26,6 +26,7 @@ from command_deck.catalog import list_games, list_leagues, list_mentions
 from command_deck.jobs import get_job
 from command_deck.mode import (
     WORD,
+    bid_refresh_default,
     brute_default,
     brute_price_default,
     count_no_default,
@@ -228,6 +229,7 @@ def meta() -> dict[str, object]:
         "slippage_yes": slippage_yes_default(),
         "slippage_no": slippage_no_default(),
         "event": event_default(),
+        "bid_refresh": bid_refresh_default(),
         "auth": auth_enabled(),
     }
 

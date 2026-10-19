@@ -10,6 +10,7 @@ python -m command_deck --word-trader --prod --brute-force --brute-price 90
 python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
 python -m command_deck --word-trader --cmd-line --dump-markets --refresh
 python -m command_deck --word-trader --https --event kxmelaniamention-26oct19
+python -m command_deck --word-trader --bid-refresh 5
 ```
 
 Open `http://<host>:18765`. Pick a mention event (e.g. `kxworldnewsmention-26oct14`).

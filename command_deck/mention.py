@@ -111,6 +111,7 @@ class WordSession:
         self.heard_tickers: set[str] = set()
         self.finished_tickers: set[str] = set()
         self.disqualified_tickers: set[str] = set()
+        self.last_quotes: dict[str, dict] = {}
 
     def stop(self) -> None:
         with self.lock:
@@ -128,6 +129,7 @@ class WordSession:
             self.heard_tickers = set()
             self.finished_tickers = set()
             self.disqualified_tickers = set()
+            self.last_quotes = {}
             if args is not None:
                 setattr(args, "_orderbook_manager", None)
         if manager is not None:
@@ -267,6 +269,7 @@ class WordSession:
             row = next((item for item in self.rows if str(item.get("ticker") or "").upper() == key), None)
             self.rows = [item for item in self.rows if str(item.get("ticker") or "").upper() != key]
             self.markets.pop(key, None)
+            self.last_quotes.pop(key, None)
             if reason == "heard":
                 self.heard_tickers.add(key)
             elif reason == "disqualify":
@@ -275,9 +278,27 @@ class WordSession:
                 self.finished_tickers.add(key)
             return dict(row) if row else None
 
+    @staticmethod
+    def _cents(raw: object) -> int | None:
+        if isinstance(raw, bool) or raw is None:
+            return None
+        if isinstance(raw, (int, float)):
+            return int(round(raw))
+        return None
+
     def remaining_rows(self) -> list[dict[str, str]]:
         with self.lock:
-            return [dict(row) for row in self.rows]
+            quotes = dict(self.last_quotes)
+            rows = [dict(row) for row in self.rows]
+        for row in rows:
+            quote = quotes.get(str(row.get("ticker") or "").upper()) or {}
+            bid = self._cents(quote.get("yes_bid_cents"))
+            ask = self._cents(quote.get("yes_ask_cents"))
+            if bid is not None:
+                row["yes_bid"] = bid
+            if ask is not None:
+                row["yes_ask"] = ask
+        return rows
 
     def end_preview(self) -> dict[str, Any]:
         """CLI END: remaining NOs only. Skip heard / disqualified / 99c YES."""
@@ -465,13 +486,15 @@ class WordSession:
         )
 
         dropped: list[dict[str, object]] = []
+        quotes: dict[str, dict] = {}
         for key, market in markets:
             try:
                 quote = latest_quote_for_market(args, market)
-                yes_high = self._yes_high_cents(quote)
-                yes_low = quote_yes_low_finish_cents(quote)
             except Exception:
                 continue
+            quotes[key] = quote if isinstance(quote, dict) else {}
+            yes_high = self._yes_high_cents(quotes[key])
+            yes_low = quote_yes_low_finish_cents(quotes[key])
             reason = ""
             yes_cents: int | None = None
             if yes_high is not None and int(yes_high) >= int(yes_at_cents):
@@ -485,6 +508,8 @@ class WordSession:
             row = self.drop_ticker(key, reason)
             if row:
                 dropped.append({**row, "reason": reason, "yes_cents": yes_cents})
+        with self.lock:
+            self.last_quotes = quotes
         return dropped
 
     def prune_finished_yes(self, at_cents: int = AUTO_FINISH_YES_AT_CENTS) -> list[dict[str, object]]:

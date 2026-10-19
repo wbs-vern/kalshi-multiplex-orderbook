@@ -71,3 +71,13 @@ def slippage_yes_default() -> int:
 
 def slippage_no_default() -> int:
     return _clamp_slip(os.environ.get("COMMAND_DECK_SLIPPAGE_NO", "60"), 60)
+
+
+def bid_refresh_default() -> int:
+    """Seconds between chip YES-bid paints. 0 = every prune."""
+    raw = os.environ.get("COMMAND_DECK_BID_REFRESH", "5").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 5
+    return max(0, min(60, value))
