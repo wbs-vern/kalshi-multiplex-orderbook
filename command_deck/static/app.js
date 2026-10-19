@@ -340,9 +340,10 @@ function renderGames() {
   }
 }
 
-async function loadGames() {
+async function loadGames(refresh) {
   const cacheKey = MODE === "word" ? "mentions" : league;
-  if (catalogByLeague[cacheKey]) {
+  if (refresh) delete catalogByLeague[cacheKey];
+  if (!refresh && catalogByLeague[cacheKey]) {
     games = catalogByLeague[cacheKey];
     renderFavorites();
     renderGames();
@@ -350,7 +351,7 @@ async function loadGames() {
   }
   gamesEl.textContent = MODE === "word" ? "scanning Kalshi mentions…" : "loading…";
   const url = MODE === "word"
-    ? "/api/mentions"
+    ? ("/api/mentions" + (refresh ? "?refresh=1" : ""))
     : "/api/sports/games?league=" + encodeURIComponent(league);
   let tick = 0;
   const timer = MODE === "word"
@@ -452,6 +453,15 @@ function requireGame() {
   if (selected) return selected;
   termLog("! pick a game first");
   return null;
+}
+
+const refreshMentionsBtn = document.getElementById("refreshMentionsBtn");
+if (refreshMentionsBtn) {
+  refreshMentionsBtn.addEventListener("click", async () => {
+    if (MODE !== "word") return;
+    termLog("refreshing mention catalog…");
+    await loadGames(true);
+  });
 }
 
 document.getElementById("cacheBtn").addEventListener("click", () => {

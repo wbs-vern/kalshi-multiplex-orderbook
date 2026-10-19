@@ -434,9 +434,9 @@ def word_sweep_nos(req: WordSweepRequest) -> dict[str, object]:
 
 
 @app.get("/api/mentions")
-def mentions(q: str = "") -> dict[str, object]:
+def mentions(q: str = "", refresh: bool = False) -> dict[str, object]:
     try:
-        result = list_mentions(q)
+        result = list_mentions(q, refresh=refresh)
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"league": "mentions", **result}
