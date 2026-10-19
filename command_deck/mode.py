@@ -44,6 +44,22 @@ def _clamp_slip(raw: str, fallback: int) -> int:
     return max(0, min(99, value))
 
 
+def _clamp_count(raw: str, fallback: int) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    return max(1, min(1000, value))
+
+
+def count_yes_default() -> int:
+    return _clamp_count(os.environ.get("COMMAND_DECK_COUNT_YES", "1"), 1)
+
+
+def count_no_default() -> int:
+    return _clamp_count(os.environ.get("COMMAND_DECK_COUNT_NO", "1"), 1)
+
+
 def slippage_yes_default() -> int:
     return _clamp_slip(os.environ.get("COMMAND_DECK_SLIPPAGE_YES", "60"), 60)
 

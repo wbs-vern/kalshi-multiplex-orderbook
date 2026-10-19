@@ -497,6 +497,10 @@ function applyTradeDefaults(data) {
   bruteForce = Boolean(data && data.brute_force);
   const price = Number(data && data.brute_price);
   if (Number.isFinite(price) && price >= 1 && price <= 97) brutePrice = Math.round(price);
+  const countYes = Number(data && data.count_yes);
+  const countNo = Number(data && data.count_no);
+  if (countYesEl && Number.isFinite(countYes)) countYesEl.value = String(Math.max(1, Math.min(1000, countYes)));
+  if (countNoEl && Number.isFinite(countNo)) countNoEl.value = String(Math.max(1, Math.min(1000, countNo)));
   const yes = Number(data && data.slippage_yes);
   const no = Number(data && data.slippage_no);
   if (slipYesEl && Number.isFinite(yes)) slipYesEl.value = String(Math.max(0, Math.min(99, yes)));

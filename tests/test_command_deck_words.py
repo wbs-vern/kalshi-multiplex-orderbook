@@ -8,7 +8,14 @@ import unittest
 from unittest import mock
 
 from command_deck.mention import filter_words, next_letters, repeat_need
-from command_deck.mode import brute_default, brute_price_default, slippage_no_default, slippage_yes_default
+from command_deck.mode import (
+    brute_default,
+    brute_price_default,
+    count_no_default,
+    count_yes_default,
+    slippage_no_default,
+    slippage_yes_default,
+)
 from command_deck.word import word_argv
 
 
@@ -52,6 +59,14 @@ class TestLetterPad(unittest.TestCase):
         self.assertTrue(brute_default())
         os.environ.pop("COMMAND_DECK_BRUTE_PRICE", None)
         self.assertFalse(brute_default())
+        os.environ["COMMAND_DECK_COUNT_YES"] = "10"
+        os.environ["COMMAND_DECK_COUNT_NO"] = "3"
+        self.assertEqual(count_yes_default(), 10)
+        self.assertEqual(count_no_default(), 3)
+        os.environ.pop("COMMAND_DECK_COUNT_YES", None)
+        os.environ.pop("COMMAND_DECK_COUNT_NO", None)
+        self.assertEqual(count_yes_default(), 1)
+        self.assertEqual(count_no_default(), 1)
 
     def test_word_argv_count_defaults_to_one(self) -> None:
         demo = word_argv("kxworldnewsmention-26oct14", live=False)

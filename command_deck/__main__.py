@@ -67,6 +67,20 @@ def main() -> None:
         help="IOC cents for BRUTE YES (`90` and `0.90` are 90¢). Implies --brute-force. Default 97.",
     )
     parser.add_argument(
+        "--count-yes",
+        type=int,
+        default=int(os.environ.get("COMMAND_DECK_COUNT_YES", "1")),
+        metavar="N",
+        help="Default BUY YES size in the UI and desktop argv (default 1)",
+    )
+    parser.add_argument(
+        "--count-no",
+        type=int,
+        default=int(os.environ.get("COMMAND_DECK_COUNT_NO", "1")),
+        metavar="N",
+        help="Default BUY NO / SWEEP NOS size in the UI and desktop argv (default 1)",
+    )
+    parser.add_argument(
         "--slippage-yes",
         type=int,
         default=60,
@@ -125,6 +139,8 @@ def main() -> None:
         os.environ["COMMAND_DECK_BRUTE_PRICE"] = str(int(args.brute_price))
     else:
         os.environ.pop("COMMAND_DECK_BRUTE_PRICE", None)
+    os.environ["COMMAND_DECK_COUNT_YES"] = str(max(1, min(1000, int(args.count_yes))))
+    os.environ["COMMAND_DECK_COUNT_NO"] = str(max(1, min(1000, int(args.count_no))))
     os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
     os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
     if args.cmd_line or args.dump_markets:
