@@ -13,6 +13,7 @@ from command_deck.sports import SportsError, validate_game_id
 
 REPO = Path(__file__).resolve().parent.parent
 AUTO_FINISH_YES_AT_CENTS = 99
+AUTO_FINISH_NO_AT_CENTS = 1
 
 
 def _ensure_repo_path() -> None:
@@ -274,28 +275,48 @@ class WordSession:
         with self.lock:
             return [dict(row) for row in self.rows]
 
-    def prune_finished_yes(self, at_cents: int = AUTO_FINISH_YES_AT_CENTS) -> list[dict[str, object]]:
-        """Drop words whose YES guard is at/above 99c, same as CLI auto-finish."""
+    def prune_finished(
+        self,
+        yes_at_cents: int = AUTO_FINISH_YES_AT_CENTS,
+        no_at_cents: int = AUTO_FINISH_NO_AT_CENTS,
+    ) -> list[dict[str, object]]:
+        """Drop YES>=99c and YES<=1c (NO finished), same as CLI auto-finish."""
         with self.lock:
             args = self.args
             markets = list(self.markets.items())
         if args is None:
             return []
-        from kalshi_broadcast_word_trader import latest_quote_for_market, quote_yes_guard_cents
+        from kalshi_broadcast_word_trader import (
+            latest_quote_for_market,
+            quote_yes_guard_cents,
+            quote_yes_low_finish_cents,
+        )
 
         dropped: list[dict[str, object]] = []
         for key, market in markets:
             try:
                 quote = latest_quote_for_market(args, market)
-                yes = quote_yes_guard_cents(quote)
+                yes_high = quote_yes_guard_cents(quote)
+                yes_low = quote_yes_low_finish_cents(quote)
             except Exception:
                 continue
-            if yes is None or int(yes) < int(at_cents):
+            reason = ""
+            yes_cents: int | None = None
+            if yes_high is not None and int(yes_high) >= int(yes_at_cents):
+                reason = "yes_99"
+                yes_cents = int(yes_high)
+            elif yes_low is not None and int(yes_low) <= int(no_at_cents):
+                reason = "no_1"
+                yes_cents = int(yes_low)
+            if not reason:
                 continue
-            row = self.drop_ticker(key, "yes_99")
+            row = self.drop_ticker(key, reason)
             if row:
-                dropped.append({**row, "reason": "yes_99", "yes_cents": int(yes)})
+                dropped.append({**row, "reason": reason, "yes_cents": yes_cents})
         return dropped
+
+    def prune_finished_yes(self, at_cents: int = AUTO_FINISH_YES_AT_CENTS) -> list[dict[str, object]]:
+        return self.prune_finished(yes_at_cents=at_cents)
 
     def quote(self, ticker: str) -> dict[str, Any]:
         _ensure_repo_path()

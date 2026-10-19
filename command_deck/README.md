@@ -12,7 +12,7 @@ python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
 
 Open `http://<host>:18765`. Pick a mention event (e.g. `kxworldnewsmention-26oct14`).
 Letter buttons filter the compact word list. Tap a word, then **SUBMIT YES**.
-Submitted words leave the pad (same as CLI heard). YES at 99¢ is auto-dropped.
+Submitted words leave the pad (same as CLI heard). YES at 99¢ and YES at 1¢ (NO finished) auto-drop.
 Count defaults to 1. DEMO prints the would-be BUY YES; LIVE needs `--prod` and keys.
 BRUTE uses the existing 97¢ IOC YES path; otherwise ask+slippage.
 

@@ -768,7 +768,12 @@ function applyWordsPayload(data, noteDropped) {
   renderWordPad();
   const dropped = (data && data.dropped) || [];
   if (noteDropped && dropped.length) {
-    const bits = dropped.map((row) => (row.word || row.ticker) + " YES=" + (row.yes_cents ?? 99) + "c");
+    const bits = dropped.map((row) => {
+      const name = row.word || row.ticker;
+      const cents = row.yes_cents;
+      if (row.reason === "no_1") return name + " NO YES=" + (cents ?? 1) + "c";
+      return name + " YES=" + (cents ?? 99) + "c";
+    });
     setOrderStatus("dropped " + bits.join(", ") + " · " + rows.length + " left");
   }
 }

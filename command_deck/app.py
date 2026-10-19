@@ -285,7 +285,7 @@ def mention_prune(market: str, prefix: str = "") -> dict[str, object]:
         name = market.strip().lower()
         if WORDS.event_id != name:
             load_event_words(name)
-        dropped = WORDS.prune_finished_yes()
+        dropped = WORDS.prune_finished()
         rows = WORDS.remaining_rows()
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
