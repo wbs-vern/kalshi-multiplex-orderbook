@@ -74,7 +74,7 @@ def slippage_no_default() -> int:
 
 
 def bid_refresh_default() -> int:
-    """Seconds between chip YES-bid paints. 0 = every prune."""
+    """Seconds between chip YES-ask paints. 0 = every prune."""
     raw = os.environ.get("COMMAND_DECK_BID_REFRESH", "5").strip()
     try:
         value = int(raw)

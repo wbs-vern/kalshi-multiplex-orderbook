@@ -105,7 +105,7 @@ def main() -> None:
         type=int,
         default=int(os.environ.get("COMMAND_DECK_BID_REFRESH", "5")),
         metavar="SEC",
-        help="Repaint chip YES bids every N seconds (default 5; 0 = with prune)",
+        help="Repaint chip YES asks every N seconds (default 5; 0 = with prune)",
     )
     parser.add_argument(
         "--login",

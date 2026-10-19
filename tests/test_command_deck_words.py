@@ -254,7 +254,7 @@ class TestWordBuyApi(unittest.TestCase):
         self.assertEqual(dropped[0]["reason"], "yes_99")
         self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO"])
 
-    def test_remaining_rows_include_yes_bid(self) -> None:
+    def test_remaining_rows_include_yes_ask(self) -> None:
         from command_deck.mention import WordSession
 
         session = WordSession()

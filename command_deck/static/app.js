@@ -929,8 +929,8 @@ function filteredRows() {
     : wordRows.slice();
   if (wordSort === "yes") {
     rows.sort((a, b) => {
-      const left = Number.isFinite(Number(a.yes_bid)) ? Number(a.yes_bid) : -1;
-      const right = Number.isFinite(Number(b.yes_bid)) ? Number(b.yes_bid) : -1;
+      const left = Number.isFinite(Number(a.yes_ask)) ? Number(a.yes_ask) : -1;
+      const right = Number.isFinite(Number(b.yes_ask)) ? Number(b.yes_ask) : -1;
       if (right !== left) return right - left;
       return String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" });
     });
@@ -949,17 +949,17 @@ function rowHeard(row) {
   return heardByTicker[row.ticker] || 0;
 }
 
-function rowBid(row) {
-  const bid = Number(row && row.yes_bid);
-  return Number.isFinite(bid) ? String(Math.round(bid)) : "";
+function rowAsk(row) {
+  const ask = Number(row && row.yes_ask);
+  return Number.isFinite(ask) ? String(Math.round(ask)) : "";
 }
 
 function rowLabel(row) {
   const need = rowNeed(row);
-  const bid = rowBid(row);
+  const ask = rowAsk(row);
   let text = row.word;
   if (need >= 2) text += "  " + rowHeard(row) + "/" + need;
-  if (bid) text += "  " + bid;
+  if (ask) text += "  " + ask;
   return text;
 }
 
