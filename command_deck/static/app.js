@@ -815,10 +815,21 @@ async function refreshPad() {
       + (wordPrefix ? ("?prefix=" + encodeURIComponent(wordPrefix)) : "")
     );
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "prune failed");
+    if (!res.ok) {
+      stopQuotePoll();
+      setOrderStatus("! " + apiDetail(data, "prune failed") + " — polling stopped");
+      return;
+    }
+    if (data.empty) {
+      stopQuotePoll();
+      applyWordsPayload(data, false);
+      setOrderStatus(data.detail || "no active markets (ended?)");
+      return;
+    }
     applyWordsPayload(data, true);
   } catch (err) {
-    if (orderStatus) orderStatus.textContent = "! " + String(err);
+    stopQuotePoll();
+    setOrderStatus("! " + String(err) + " — polling stopped");
     return;
   }
   if (pendingWord) await refreshQuote();
@@ -846,7 +857,13 @@ function closeWordPad() {
 function showWordPad() {
   document.body.classList.add("words-open");
   if (wordPad) wordPad.hidden = false;
-  startQuotePoll();
+}
+
+function apiDetail(data, fallback) {
+  const detail = data && data.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail[0]) return detail[0].msg || String(detail[0]);
+  return fallback;
 }
 
 function filteredRows() {
@@ -938,7 +955,6 @@ function renderWordPad() {
       submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
     }
   }
-  if (document.body.classList.contains("words-open")) startQuotePoll();
 }
 
 async function loadWords(game) {
@@ -955,14 +971,20 @@ async function loadWords(game) {
   try {
     const res = await fetch("/api/mentions/" + encodeURIComponent(game.id) + "/words");
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "words failed");
-    wordRows = data.words || [];
-    renderWordPad();
+    if (!res.ok) throw new Error(apiDetail(data, "words failed"));
+    if (data.empty) {
+      applyWordsPayload(data, false);
+      setOrderStatus(data.detail || "no active markets (ended?)");
+      return;
+    }
+    applyWordsPayload(data, false);
     const ws = "WS " + (data.ws_ready ?? "?") + "/" + (data.ws_total ?? "?");
     const auth = data.auth ? (" · " + data.auth) : "";
     const err = data.ws_error ? (" · " + data.ws_error) : "";
     setOrderStatus(wordRows.length + " words · " + ws + auth + err + " · tap a letter or a word");
+    startQuotePoll();
   } catch (err) {
+    stopQuotePoll();
     setOrderStatus("! " + String(err));
   }
 }

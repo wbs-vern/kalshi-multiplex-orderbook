@@ -123,7 +123,7 @@ class TestWordBuyApi(unittest.TestCase):
             self.assertFalse(body["live"])
             self.assertIn("DRY RUN", body["status"])
 
-    def test_empty_market_filter_is_400_not_crash(self) -> None:
+    def test_empty_market_filter_is_empty_pad_not_crash(self) -> None:
         try:
             from fastapi.testclient import TestClient
             from command_deck.app import app
@@ -136,9 +136,14 @@ class TestWordBuyApi(unittest.TestCase):
         )
         with mock.patch("command_deck.app.load_event_words", side_effect=err):
             client = TestClient(app)
-            res = client.get("/api/mentions/kxberniemention-26oct18/words")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("0 active markets", res.json()["detail"])
+            words = client.get("/api/mentions/kxberniemention-26oct18/words")
+            prune = client.get("/api/mentions/kxberniemention-26oct18/prune")
+        self.assertEqual(words.status_code, 200)
+        self.assertTrue(words.json()["empty"])
+        self.assertEqual(words.json()["count"], 0)
+        self.assertIn("0 active markets", words.json()["detail"])
+        self.assertEqual(prune.status_code, 200)
+        self.assertTrue(prune.json()["empty"])
 
     def test_open_turns_systemexit_into_sportserror(self) -> None:
         from command_deck.mention import WordSession

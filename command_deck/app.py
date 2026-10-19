@@ -261,15 +261,20 @@ def sports_games(league: str = "nhl", q: str = "") -> dict[str, object]:
     return {"league": league, "games": games}
 
 
-@app.get("/api/mentions/{market}/words")
-def mention_words(market: str, prefix: str = "") -> dict[str, object]:
-    try:
-        rows = load_event_words(market)
-        if WORDS.args is not None:
-            WORDS.prune_finished()
-            rows = WORDS.remaining_rows()
-    except SportsError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+def _empty_event(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "0 active" in text or "no active" in text or "no markets" in text
+
+
+def _pad_payload(
+    market: str,
+    prefix: str,
+    rows: list,
+    dropped: list | None = None,
+    *,
+    empty: bool = False,
+    detail: str = "",
+) -> dict[str, object]:
     words = [row["word"] for row in rows]
     kept = filter_words(words, prefix)
     keep_set = {item.lower() for item in kept}
@@ -280,11 +285,28 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
         "letters": next_letters(words, prefix),
         "words": filtered,
         "count": len(filtered),
+        "dropped": dropped or [],
+        "empty": empty,
+        "detail": detail,
         "ws_ready": WORDS.ws_ready,
         "ws_total": WORDS.ws_total,
         "ws_error": WORDS.ws_error,
         "auth": WORDS.auth_line,
     }
+
+
+@app.get("/api/mentions/{market}/words")
+def mention_words(market: str, prefix: str = "") -> dict[str, object]:
+    try:
+        rows = load_event_words(market)
+        if WORDS.args is not None:
+            WORDS.prune_finished()
+            rows = WORDS.remaining_rows()
+    except SportsError as exc:
+        if _empty_event(exc):
+            return _pad_payload(market, prefix, [], empty=True, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _pad_payload(market, prefix, rows)
 
 
 @app.get("/api/mentions/{market}/prune")
@@ -296,23 +318,10 @@ def mention_prune(market: str, prefix: str = "") -> dict[str, object]:
         dropped = WORDS.prune_finished()
         rows = WORDS.remaining_rows()
     except SportsError as exc:
+        if _empty_event(exc):
+            return _pad_payload(market, prefix, [], empty=True, detail=str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    words = [row["word"] for row in rows]
-    kept = filter_words(words, prefix)
-    keep_set = {item.lower() for item in kept}
-    filtered = [row for row in rows if row["word"].lower() in keep_set]
-    return {
-        "market": market.strip().lower(),
-        "prefix": prefix,
-        "letters": next_letters(words, prefix),
-        "words": filtered,
-        "count": len(filtered),
-        "dropped": dropped,
-        "ws_ready": WORDS.ws_ready,
-        "ws_total": WORDS.ws_total,
-        "ws_error": WORDS.ws_error,
-        "auth": WORDS.auth_line,
-    }
+    return _pad_payload(market, prefix, rows, dropped)
 
 
 @app.get("/api/mentions/{market}/quote")
