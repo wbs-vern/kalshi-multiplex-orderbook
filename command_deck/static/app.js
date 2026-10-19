@@ -654,12 +654,16 @@ if (demoBtn) demoBtn.addEventListener("click", async () => {
 });
 
 async function stopTrader() {
-  await fetch("/api/sports/stop", { method: "POST" });
+  closeWordPad();
+  await fetch("/api/sports/stop", { method: "POST" }).catch(() => {});
   started = null;
+  selected = null;
   setActive();
   if (termWs) try { termWs.close(); } catch {}
   hideTermFull();
-  termLog("stopped trader");
+  if (MODE === "word") setLiveMode(false);
+  renderGames();
+  termLog("stopped — pick a mention, then DEMO");
 }
 stopBtn.addEventListener("click", stopTrader);
 const termStopBtn = document.getElementById("termStopBtn");
