@@ -14,6 +14,26 @@ Letter buttons filter the compact word list. Tap a word, then **SUBMIT YES**.
 Count defaults to 1. DEMO prints the would-be BUY YES; LIVE needs `--prod` and keys.
 BRUTE uses the existing 97¢ IOC YES path; otherwise ask+slippage.
 
+## HTTPS and login
+
+Single-operator PIN, no user table. `--https` also turns login on.
+
+```bash
+python -m command_deck --word-trader --https --login
+```
+
+On first run it prints a PIN once and writes only a hash to `~/.config/command-deck/pin.hash`. To set your own, export `COMMAND_DECK_PIN` (do not put it on the argv). Keep using that env, or the hash file.
+
+`--https` without `--ssl-certfile` / `--ssl-keyfile` makes a self-signed cert in `~/.config/command-deck/tls/`. Browsers will warn; pass a real cert when you have one:
+
+```bash
+python -m command_deck --word-trader --https \
+  --ssl-certfile /path/to/cert.pem \
+  --ssl-keyfile /path/to/key.pem
+```
+
+Then open `https://<host>:18765` and enter the PIN.
+
 Per-submit logs (same files as `cmd_adv`):
 
 ```text

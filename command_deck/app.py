@@ -6,11 +6,22 @@ import socket
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import Request
 
+from command_deck.auth import (
+    COOKIE,
+    PUBLIC_PATHS,
+    SESSION_S,
+    auth_enabled,
+    check_pin,
+    https_on,
+    sign_session,
+    valid_session,
+)
 from command_deck.catalog import list_games, list_leagues, list_mentions
 from command_deck.jobs import get_job
 from command_deck.mode import (
@@ -38,7 +49,35 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PROJECT = "system"
 KNOWN_PROJECTS = {"system", SPORTS_PROJECT}
 
+
+def set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        COOKIE,
+        token,
+        max_age=SESSION_S,
+        httponly=True,
+        secure=https_on(),
+        samesite="lax",
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(COOKIE, path="/")
+
+
+async def auth_middleware(request: Request, call_next):
+    if not auth_enabled() or request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+    if valid_session(request.cookies.get(COOKIE)):
+        return await call_next(request)
+    if request.url.path.startswith("/api/") or request.url.path.startswith("/static/"):
+        return JSONResponse({"detail": "login required"}, status_code=401)
+    return RedirectResponse("/login", status_code=302)
+
+
 app = FastAPI(title="CommandDeck", docs_url=None, redoc_url=None, openapi_url=None)
+app.middleware("http")(auth_middleware)
 
 
 class CommandRequest(BaseModel):
@@ -79,6 +118,10 @@ class WordBuyRequest(BaseModel):
     brute_force: bool = False
     count_yes: int = 1
     slippage_yes: int = 60
+
+
+class LoginRequest(BaseModel):
+    pin: str = Field(min_length=8, max_length=128)
 
 
 def parse_command(project: str | None, command: str) -> tuple[str, str]:
@@ -153,6 +196,7 @@ def meta() -> dict[str, object]:
         "brute_force": brute_default(),
         "slippage_yes": slippage_yes_default(),
         "slippage_no": slippage_no_default(),
+        "auth": auth_enabled(),
     }
 
 
@@ -352,6 +396,9 @@ def sports_stop() -> dict[str, object]:
 
 @app.websocket("/api/sports/term")
 async def sports_term(ws: WebSocket) -> None:
+    if auth_enabled() and not valid_session(ws.cookies.get(COOKIE)):
+        await ws.close(code=4401)
+        return
     await ws.accept()
     cursor = 0
 
@@ -374,6 +421,30 @@ async def sports_term(ws: WebSocket) -> None:
         await asyncio.gather(pump_out(), pump_in())
     except (WebSocketDisconnect, SportsError):
         return
+
+
+@app.get("/login")
+def login_page() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "login.html",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/login")
+def login(req: LoginRequest, response: Response) -> dict[str, object]:
+    if not auth_enabled():
+        return {"ok": True, "auth": False}
+    if not check_pin(req.pin):
+        raise HTTPException(status_code=401, detail="bad pin")
+    set_session_cookie(response, sign_session())
+    return {"ok": True, "auth": True}
+
+
+@app.post("/api/logout")
+def logout(response: Response) -> dict[str, object]:
+    clear_session_cookie(response)
+    return {"ok": True}
 
 
 @app.get("/")
