@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from command_deck.mention import filter_words, next_letters, repeat_need
-from command_deck.mode import brute_default, slippage_no_default, slippage_yes_default
+from command_deck.mode import brute_default, brute_price_default, slippage_no_default, slippage_yes_default
 from command_deck.word import word_argv
 
 
@@ -45,6 +45,12 @@ class TestLetterPad(unittest.TestCase):
         os.environ["COMMAND_DECK_BRUTE"] = "0"
         os.environ["COMMAND_DECK_SLIPPAGE_YES"] = "60"
         os.environ["COMMAND_DECK_SLIPPAGE_NO"] = "60"
+        os.environ.pop("COMMAND_DECK_BRUTE_PRICE", None)
+        self.assertFalse(brute_default())
+        os.environ["COMMAND_DECK_BRUTE_PRICE"] = "90"
+        self.assertEqual(brute_price_default(), 90)
+        self.assertTrue(brute_default())
+        os.environ.pop("COMMAND_DECK_BRUTE_PRICE", None)
         self.assertFalse(brute_default())
 
     def test_word_argv_count_defaults_to_one(self) -> None:
@@ -54,6 +60,13 @@ class TestLetterPad(unittest.TestCase):
         live = word_argv("kxworldnewsmention-26oct14", live=True, brute_force=True, count_yes=1)
         self.assertIn("--live", live)
         self.assertIn("--brute-force", live)
+        self.assertNotIn("--brute-price", live)
+        priced = word_argv(
+            "kxworldnewsmention-26oct14",
+            brute_price=90,
+        )
+        self.assertIn("--brute-force", priced)
+        self.assertEqual(priced[priced.index("--brute-price") + 1], "90")
 
 
 class TestWordBuyApi(unittest.TestCase):

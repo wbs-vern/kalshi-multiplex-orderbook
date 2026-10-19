@@ -58,7 +58,13 @@ def main() -> None:
     parser.add_argument(
         "--brute-force",
         action="store_true",
-        help="Turn BRUTE on by default (97c IOC YES)",
+        help="Turn BRUTE on by default (97c IOC YES; override with --brute-price)",
+    )
+    parser.add_argument(
+        "--brute-price",
+        default=None,
+        metavar="CENTS",
+        help="IOC cents for BRUTE YES (`90` and `0.90` are 90¢). Implies --brute-force. Default 97.",
     )
     parser.add_argument(
         "--slippage-yes",
@@ -105,8 +111,20 @@ def main() -> None:
         os.environ["COMMAND_DECK_MODE"] = "sports"
     else:
         os.environ["COMMAND_DECK_MODE"] = "word"
+    if args.brute_price is not None:
+        from command_deck.word import parse_deck_brute_price
+
+        try:
+            args.brute_price = parse_deck_brute_price(str(args.brute_price))
+        except Exception as exc:
+            parser.error(str(exc))
+        args.brute_force = True
     os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
     os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
+    if args.brute_price is not None:
+        os.environ["COMMAND_DECK_BRUTE_PRICE"] = str(int(args.brute_price))
+    else:
+        os.environ.pop("COMMAND_DECK_BRUTE_PRICE", None)
     os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
     os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
     if args.cmd_line or args.dump_markets:

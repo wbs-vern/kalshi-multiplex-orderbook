@@ -6,7 +6,7 @@ Same phone UI as `command-deck`, wired to `kalshi_broadcast_word_trader.py`.
 pip install -e .
 python -m command_deck --word-trader
 python -m command_deck --word-trader --https
-python -m command_deck --word-trader --prod --brute-force
+python -m command_deck --word-trader --prod --brute-force --brute-price 90
 python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
 ```
 

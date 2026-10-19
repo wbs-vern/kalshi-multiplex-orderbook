@@ -27,6 +27,7 @@ from command_deck.jobs import get_job
 from command_deck.mode import (
     WORD,
     brute_default,
+    brute_price_default,
     current_mode,
     live_enabled,
     slippage_no_default,
@@ -105,6 +106,7 @@ class WordStartRequest(BaseModel):
     market: str = Field(min_length=4, max_length=80)
     live: bool = False
     brute_force: bool = False
+    brute_price: int | None = None
     count_yes: int = 1
     count_no: int = 1
     slippage_yes: int = 60
@@ -116,6 +118,7 @@ class WordBuyRequest(BaseModel):
     ticker: str = Field(min_length=4, max_length=80)
     live: bool = False
     brute_force: bool = False
+    brute_price: int | None = None
     count_yes: int = 1
     slippage_yes: int = 60
 
@@ -194,6 +197,7 @@ def meta() -> dict[str, object]:
         "polymarketEnabled": mode != WORD,
         "live": live_enabled(),
         "brute_force": brute_default(),
+        "brute_price": brute_price_default() or 97,
         "slippage_yes": slippage_yes_default(),
         "slippage_no": slippage_no_default(),
         "auth": auth_enabled(),
@@ -305,6 +309,7 @@ def word_buy(req: WordBuyRequest) -> dict[str, object]:
             req.ticker,
             live=req.live,
             brute_force=req.brute_force,
+            brute_price=req.brute_price,
             count_yes=req.count_yes,
             slippage_yes=req.slippage_yes,
         )
@@ -334,6 +339,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
             req.market,
             live=req.live,
             brute_force=req.brute_force,
+            brute_price=req.brute_price,
             count_yes=req.count_yes,
             count_no=req.count_no,
             slippage_yes=req.slippage_yes,

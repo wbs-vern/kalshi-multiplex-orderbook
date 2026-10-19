@@ -28,11 +28,18 @@ def clamp_slippage(value: int) -> int:
     return max(0, min(99, int(value)))
 
 
+def parse_deck_brute_price(value: str) -> int:
+    from kalshi_broadcast_word_trader import parse_brute_price
+
+    return parse_brute_price(value)
+
+
 def word_argv(
     market: str,
     *,
     live: bool = False,
     brute_force: bool = False,
+    brute_price: int | None = None,
     count_yes: int = 1,
     count_no: int = 1,
     slippage_yes: int = 60,
@@ -51,8 +58,12 @@ def word_argv(
             str(clamp_count(count_no)),
         ]
     )
+    if brute_price is not None:
+        brute_force = True
     if brute_force:
         args.append("--brute-force")
+        if brute_price is not None:
+            args.extend(["--brute-price", str(int(brute_price))])
     else:
         args.extend(
             [

@@ -289,6 +289,7 @@ class WordSession:
         *,
         live: bool = False,
         brute_force: bool = False,
+        brute_price: int | None = None,
         count_yes: int = 1,
         slippage_yes: int = 60,
     ) -> dict[str, Any]:
@@ -308,7 +309,8 @@ class WordSession:
         if market is None or args is None:
             raise SportsError("pick a mention market first")
         args.live = bool(live)
-        args.brute_force = bool(brute_force)
+        args.brute_force = bool(brute_force) or brute_price is not None
+        args.brute_price = int(brute_price) if brute_price is not None else None
         args.count = count
         args.count_yes = count
         args.slippage_cents = slip
@@ -366,6 +368,7 @@ def buy_yes(
     *,
     live: bool = False,
     brute_force: bool = False,
+    brute_price: int | None = None,
     count_yes: int = 1,
     slippage_yes: int = 60,
 ) -> dict[str, Any]:
@@ -376,6 +379,7 @@ def buy_yes(
         ticker,
         live=live,
         brute_force=brute_force,
+        brute_price=brute_price,
         count_yes=count_yes,
         slippage_yes=slippage_yes,
     )

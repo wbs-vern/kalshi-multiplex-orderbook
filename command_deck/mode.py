@@ -20,7 +20,20 @@ def live_enabled() -> bool:
 
 def brute_default() -> bool:
     raw = os.environ.get("COMMAND_DECK_BRUTE", "").strip().lower()
-    return raw in {"1", "true", "yes", "brute"}
+    return raw in {"1", "true", "yes", "brute"} or brute_price_default() is not None
+
+
+def brute_price_default() -> int | None:
+    raw = os.environ.get("COMMAND_DECK_BRUTE_PRICE", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= value <= 97:
+        return None
+    return value
 
 
 def _clamp_slip(raw: str, fallback: int) -> int:

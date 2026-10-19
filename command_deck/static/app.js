@@ -38,6 +38,7 @@ const slipNoWrap = document.getElementById("slipNoWrap");
 const demoBtn = document.getElementById("demoBtn");
 const stopBtn = document.getElementById("stopBtn");
 let bruteForce = false;
+let brutePrice = 97;
 let MODE = "sports";
 let LIVE_OK = false;
 let liveMode = false;
@@ -478,11 +479,20 @@ function wordOptions() {
   if (countNoEl) countNoEl.value = String(count_no);
   if (slipYesEl) slipYesEl.value = String(slippage_yes);
   if (slipNoEl) slipNoEl.value = String(slippage_no);
-  return { count_yes, count_no, slippage_yes, slippage_no, brute_force: bruteForce };
+  return {
+    count_yes,
+    count_no,
+    slippage_yes,
+    slippage_no,
+    brute_force: bruteForce,
+    brute_price: bruteForce ? brutePrice : null,
+  };
 }
 
 function applyTradeDefaults(data) {
   bruteForce = Boolean(data && data.brute_force);
+  const price = Number(data && data.brute_price);
+  if (Number.isFinite(price) && price >= 1 && price <= 97) brutePrice = Math.round(price);
   const yes = Number(data && data.slippage_yes);
   const no = Number(data && data.slippage_no);
   if (slipYesEl && Number.isFinite(yes)) slipYesEl.value = String(Math.max(0, Math.min(99, yes)));
@@ -936,7 +946,7 @@ if (submitYes) {
     setOrderStatus(
       (liveMode ? "LIVE " : "DEMO ") + "BUY YES " + pendingWord.word
       + " x" + opts.count_yes
-      + (opts.brute_force ? " brute 97c" : " slip " + opts.slippage_yes + "c")
+      + (opts.brute_force ? (" brute " + (opts.brute_price || brutePrice) + "c") : " slip " + opts.slippage_yes + "c")
     );
     try {
       const res = await fetch("/api/word/buy", {
@@ -947,6 +957,7 @@ if (submitYes) {
           ticker: pendingWord.ticker,
           live: liveMode,
           brute_force: opts.brute_force,
+          brute_price: opts.brute_price,
           count_yes: opts.count_yes,
           slippage_yes: opts.slippage_yes,
         }),
