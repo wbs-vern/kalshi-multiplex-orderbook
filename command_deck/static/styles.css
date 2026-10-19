@@ -437,6 +437,13 @@ html.phone #submitYes, body.phone #submitYes {
   width: 100%;
   font-size: 0.95rem;
 }
+html.phone #letterRow, body.phone #letterRow {
+  flex-wrap: wrap;
+  overflow: visible;
+  width: 100%;
+  flex: 0 0 auto;
+  max-height: none;
+}
 html.phone .letter, body.phone .letter {
   min-width: 2.15rem;
   min-height: 2.15rem;
