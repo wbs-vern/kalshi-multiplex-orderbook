@@ -61,6 +61,8 @@ class TestLetterPad(unittest.TestCase):
         self.assertIn("--live", live)
         self.assertIn("--brute-force", live)
         self.assertNotIn("--brute-price", live)
+        self.assertNotIn("--slippage-yes", live)
+        self.assertEqual(live[live.index("--slippage-no") + 1], "60")
         priced = word_argv(
             "kxworldnewsmention-26oct14",
             brute_price=90,

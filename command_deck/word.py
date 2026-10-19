@@ -65,12 +65,6 @@ def word_argv(
         if brute_price is not None:
             args.extend(["--brute-price", str(int(brute_price))])
     else:
-        args.extend(
-            [
-                "--slippage-yes",
-                str(clamp_slippage(slippage_yes)),
-                "--slippage-no",
-                str(clamp_slippage(slippage_no)),
-            ]
-        )
+        args.extend(["--slippage-yes", str(clamp_slippage(slippage_yes))])
+    args.extend(["--slippage-no", str(clamp_slippage(slippage_no))])
     return args

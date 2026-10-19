@@ -504,7 +504,7 @@ function syncBruteUi() {
   if (bruteBtnSports) bruteBtnSports.classList.toggle("on", bruteForce);
   if (slipWrap) slipWrap.style.display = bruteForce ? "none" : "flex";
   if (slipYesWrap) slipYesWrap.style.display = bruteForce ? "none" : "flex";
-  if (slipNoWrap) slipNoWrap.style.display = bruteForce ? "none" : "flex";
+  if (slipNoWrap) slipNoWrap.style.display = "flex";
 }
 
 function ensureTerm() {
