@@ -329,10 +329,7 @@ function renderGames() {
       setActive();
       renderGames();
       termLog("picked " + gameVenueLine(game));
-      if (MODE === "word") {
-        if (isPhone()) loadWords(game);
-        else startWord(liveMode).catch((err) => termLog("! " + String(err)));
-      }
+      if (MODE === "word" && isPhone()) loadWords(game);
     });
     gamesEl.appendChild(btn);
   }
