@@ -758,6 +758,21 @@ function stopQuotePoll() {
   quoteTimer = 0;
 }
 
+function applyWordsPayload(data, noteDropped) {
+  const rows = data && data.words ? data.words : [];
+  wordRows = rows;
+  const keep = new Set(rows.map((row) => String(row.ticker || "").toUpperCase()));
+  if (pendingWord && !keep.has(String(pendingWord.ticker || "").toUpperCase())) {
+    pendingWord = null;
+  }
+  renderWordPad();
+  const dropped = (data && data.dropped) || [];
+  if (noteDropped && dropped.length) {
+    const bits = dropped.map((row) => (row.word || row.ticker) + " YES=" + (row.yes_cents ?? 99) + "c");
+    setOrderStatus("dropped " + bits.join(", ") + " · " + rows.length + " left");
+  }
+}
+
 async function refreshQuote() {
   if (submitting || !selected || !pendingWord) return;
   try {
@@ -778,10 +793,27 @@ async function refreshQuote() {
   }
 }
 
+async function refreshPad() {
+  if (!selected) return;
+  try {
+    const res = await fetch(
+      "/api/mentions/" + encodeURIComponent(selected.id) + "/prune"
+      + (wordPrefix ? ("?prefix=" + encodeURIComponent(wordPrefix)) : "")
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "prune failed");
+    applyWordsPayload(data, true);
+  } catch (err) {
+    if (orderStatus) orderStatus.textContent = "! " + String(err);
+    return;
+  }
+  if (pendingWord) await refreshQuote();
+}
+
 function startQuotePoll() {
   if (quoteTimer) return;
-  refreshQuote();
-  quoteTimer = setInterval(refreshQuote, 500);
+  refreshPad();
+  quoteTimer = setInterval(refreshPad, 500);
 }
 
 function closeWordPad() {
@@ -798,6 +830,7 @@ function closeWordPad() {
 function showWordPad() {
   document.body.classList.add("words-open");
   if (wordPad) wordPad.hidden = false;
+  startQuotePoll();
 }
 
 function filteredRows() {
@@ -965,10 +998,18 @@ if (submitYes) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "buy failed");
       const fill = data.filled_count == null ? "?" : data.filled_count;
+      const bought = pendingWord;
+      if (Array.isArray(data.words)) applyWordsPayload(data, false);
+      else if (bought) {
+        wordRows = wordRows.filter((row) => row.ticker !== bought.ticker);
+        pendingWord = null;
+        renderWordPad();
+      }
       setOrderStatus(
         (data.live ? "LIVE " : "DEMO ") + data.status
         + "\nfilled " + fill + " / " + data.count
         + (data.book ? ("\n" + data.book) : "")
+        + (bought ? ("\nremoved " + bought.word) : "")
       );
     } catch (err) {
       setOrderStatus("! " + String(err));

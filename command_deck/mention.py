@@ -12,6 +12,7 @@ from unittest.mock import patch
 from command_deck.sports import SportsError, validate_game_id
 
 REPO = Path(__file__).resolve().parent.parent
+AUTO_FINISH_YES_AT_CENTS = 99
 
 
 def _ensure_repo_path() -> None:
@@ -106,6 +107,8 @@ class WordSession:
         self.ws_total = 0
         self.ws_error = ""
         self.auth_line = ""
+        self.heard_tickers: set[str] = set()
+        self.finished_tickers: set[str] = set()
 
     def stop(self) -> None:
         with self.lock:
@@ -120,6 +123,8 @@ class WordSession:
             self.ws_total = 0
             self.ws_error = ""
             self.auth_line = ""
+            self.heard_tickers = set()
+            self.finished_tickers = set()
             if args is not None:
                 setattr(args, "_orderbook_manager", None)
         if manager is not None:
@@ -251,6 +256,47 @@ class WordSession:
         self.ws_ready = ready
         return ready
 
+    def drop_ticker(self, ticker: str, reason: str) -> dict[str, str] | None:
+        key = str(ticker or "").strip().upper()
+        if not key:
+            return None
+        with self.lock:
+            row = next((item for item in self.rows if str(item.get("ticker") or "").upper() == key), None)
+            self.rows = [item for item in self.rows if str(item.get("ticker") or "").upper() != key]
+            self.markets.pop(key, None)
+            if reason == "heard":
+                self.heard_tickers.add(key)
+            else:
+                self.finished_tickers.add(key)
+            return dict(row) if row else None
+
+    def remaining_rows(self) -> list[dict[str, str]]:
+        with self.lock:
+            return [dict(row) for row in self.rows]
+
+    def prune_finished_yes(self, at_cents: int = AUTO_FINISH_YES_AT_CENTS) -> list[dict[str, object]]:
+        """Drop words whose YES guard is at/above 99c, same as CLI auto-finish."""
+        with self.lock:
+            args = self.args
+            markets = list(self.markets.items())
+        if args is None:
+            return []
+        from kalshi_broadcast_word_trader import latest_quote_for_market, quote_yes_guard_cents
+
+        dropped: list[dict[str, object]] = []
+        for key, market in markets:
+            try:
+                quote = latest_quote_for_market(args, market)
+                yes = quote_yes_guard_cents(quote)
+            except Exception:
+                continue
+            if yes is None or int(yes) < int(at_cents):
+                continue
+            row = self.drop_ticker(key, "yes_99")
+            if row:
+                dropped.append({**row, "reason": "yes_99", "yes_cents": int(yes)})
+        return dropped
+
     def quote(self, ticker: str) -> dict[str, Any]:
         _ensure_repo_path()
         from kalshi_broadcast_word_trader import latest_quote_for_market, market_word
@@ -334,7 +380,12 @@ class WordSession:
         )
         flush_deferred_logs(args, reason="command-deck-yes")
         filled = details.get("filled_count") if isinstance(details, dict) else None
-        quote = self.quote(str(market.get("ticker") or ""))
+        ticker = str(market.get("ticker") or "")
+        try:
+            quote = self.quote(ticker)
+        except SportsError:
+            quote = {}
+        removed = self.drop_ticker(ticker, "heard")
         return {
             "ok": bool(ok),
             "live": bool(live),
@@ -345,6 +396,8 @@ class WordSession:
             "status": str(status or ""),
             "filled_count": filled,
             "book": quote.get("line"),
+            "removed": bool(removed),
+            "words": self.remaining_rows(),
             "log_file": getattr(args, "log_file", None),
             "api_log_file": getattr(args, "api_log_file", None),
             "details": details if isinstance(details, dict) else {},

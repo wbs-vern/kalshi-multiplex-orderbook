@@ -164,6 +164,49 @@ class TestWordBuyApi(unittest.TestCase):
                 session.open("kxberniemention-26oct18")
         self.assertIn("0 active markets", str(caught.exception))
 
+    def test_drop_ticker_removes_row(self) -> None:
+        from command_deck.mention import WordSession
+
+        session = WordSession()
+        session.rows = [
+            {"word": "NATO", "ticker": "T-NATO"},
+            {"word": "Trump", "ticker": "T-TRUMP"},
+        ]
+        session.markets = {"T-NATO": {"ticker": "T-NATO"}, "T-TRUMP": {"ticker": "T-TRUMP"}}
+        gone = session.drop_ticker("t-nato", "heard")
+        self.assertEqual(gone["word"], "NATO")
+        self.assertEqual([row["ticker"] for row in session.rows], ["T-TRUMP"])
+        self.assertNotIn("T-NATO", session.markets)
+        self.assertIn("T-NATO", session.heard_tickers)
+
+    def test_prune_drops_yes_at_99(self) -> None:
+        from command_deck.mention import WordSession
+
+        session = WordSession()
+        session.args = object()
+        session.rows = [
+            {"word": "AI", "ticker": "T-AI"},
+            {"word": "NATO", "ticker": "T-NATO"},
+        ]
+        session.markets = {
+            "T-AI": {"ticker": "T-AI"},
+            "T-NATO": {"ticker": "T-NATO"},
+        }
+
+        def fake_quote(_args, market):
+            if market["ticker"] == "T-AI":
+                return {"yes_bid_cents": 99, "mid_yes_cents": 99}
+            return {"yes_bid_cents": 40, "mid_yes_cents": 41}
+
+        with mock.patch(
+            "kalshi_broadcast_word_trader.latest_quote_for_market",
+            fake_quote,
+        ):
+            dropped = session.prune_finished_yes(99)
+        self.assertEqual([row["ticker"] for row in dropped], ["T-AI"])
+        self.assertEqual(dropped[0]["reason"], "yes_99")
+        self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO"])
+
     def test_pty_and_pad_sessions_are_distinct(self) -> None:
         from command_deck.app import TERM, WORDS
 

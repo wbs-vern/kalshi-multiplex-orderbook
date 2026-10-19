@@ -279,6 +279,34 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
     }
 
 
+@app.get("/api/mentions/{market}/prune")
+def mention_prune(market: str, prefix: str = "") -> dict[str, object]:
+    try:
+        name = market.strip().lower()
+        if WORDS.event_id != name:
+            load_event_words(name)
+        dropped = WORDS.prune_finished_yes()
+        rows = WORDS.remaining_rows()
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    words = [row["word"] for row in rows]
+    kept = filter_words(words, prefix)
+    keep_set = {item.lower() for item in kept}
+    filtered = [row for row in rows if row["word"].lower() in keep_set]
+    return {
+        "market": market.strip().lower(),
+        "prefix": prefix,
+        "letters": next_letters(words, prefix),
+        "words": filtered,
+        "count": len(filtered),
+        "dropped": dropped,
+        "ws_ready": WORDS.ws_ready,
+        "ws_total": WORDS.ws_total,
+        "ws_error": WORDS.ws_error,
+        "auth": WORDS.auth_line,
+    }
+
+
 @app.get("/api/mentions/{market}/quote")
 def mention_quote(market: str, ticker: str) -> dict[str, object]:
     try:
