@@ -43,7 +43,16 @@ from command_deck.sports import (
     parse_backends,
     slug_csv,
 )
-from command_deck.mention import SESSION as WORDS, buy_yes, disqualify, filter_words, load_event_words, next_letters
+from command_deck.mention import (
+    SESSION as WORDS,
+    buy_yes,
+    disqualify,
+    filter_words,
+    load_event_words,
+    next_letters,
+    preview_end,
+    sweep_nos,
+)
 from command_deck.word import cmd_adv_path, word_argv
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -126,6 +135,14 @@ class WordBuyRequest(BaseModel):
 class WordDisqualifyRequest(BaseModel):
     market: str = Field(min_length=4, max_length=80)
     ticker: str = Field(min_length=4, max_length=80)
+
+
+class WordSweepRequest(BaseModel):
+    market: str = Field(min_length=4, max_length=80)
+    live: bool = False
+    count_no: int = 1
+    slippage_no: int = 60
+    confirm: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -367,6 +384,47 @@ def word_buy(req: WordBuyRequest) -> dict[str, object]:
 def word_disqualify(req: WordDisqualifyRequest) -> dict[str, object]:
     try:
         return disqualify(req.market, req.ticker)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/mentions/{market}/end-preview")
+def mention_end_preview(market: str) -> dict[str, object]:
+    try:
+        return preview_end(market)
+    except SportsError as exc:
+        if _empty_event(exc):
+            return {
+                "ok": True,
+                "count": 0,
+                "candidates": [],
+                "skipped": [],
+                "words": [],
+                "empty": True,
+                "detail": str(exc),
+            }
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/word/sweep-nos")
+def word_sweep_nos(req: WordSweepRequest) -> dict[str, object]:
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="SWEEP NOS needs confirm=true (second tap)",
+        )
+    if req.live and not live_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="LIVE requires command-deck --prod",
+        )
+    try:
+        return sweep_nos(
+            req.market,
+            live=req.live,
+            count_no=req.count_no,
+            slippage_no=req.slippage_no,
+        )
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

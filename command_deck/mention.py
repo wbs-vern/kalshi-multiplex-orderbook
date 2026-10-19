@@ -279,6 +279,159 @@ class WordSession:
         with self.lock:
             return [dict(row) for row in self.rows]
 
+    def end_preview(self) -> dict[str, Any]:
+        """CLI END: remaining NOs only. Skip heard / disqualified / 99c YES."""
+        self.prune_finished()
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import (
+            end_no_queue_sort_key,
+            market_word,
+            should_queue_end_no_order,
+        )
+
+        with self.lock:
+            args = self.args
+            markets = list(self.markets.items())
+            heard = set(self.heard_tickers)
+            finished = set(self.finished_tickers)
+            disqualified = set(self.disqualified_tickers)
+        if args is None:
+            raise SportsError("pick a mention market first")
+
+        candidates: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for index, (key, market) in enumerate(markets):
+            word = str(market_word(market) or key)
+            if key in disqualified:
+                skipped.append({"word": word, "ticker": key, "reason": "disqualified"})
+                continue
+            if key in heard:
+                skipped.append({"word": word, "ticker": key, "reason": "heard"})
+                continue
+            if key in finished:
+                skipped.append({"word": word, "ticker": key, "reason": "finished"})
+                continue
+            should_queue, reason, quote, yes_guard = should_queue_end_no_order(args, market)
+            if not should_queue:
+                if reason == "finished_yes_high":
+                    self.drop_ticker(key, "yes_99")
+                skipped.append({"word": word, "ticker": key, "reason": reason})
+                continue
+            no_ask = None
+            if isinstance(quote, dict):
+                raw = quote.get("no_ask_cents")
+                if isinstance(raw, bool):
+                    raw = None
+                if isinstance(raw, (int, float)):
+                    no_ask = int(round(raw))
+            candidates.append(
+                {
+                    "index": index,
+                    "word": word,
+                    "ticker": key,
+                    "market": market,
+                    "quote": quote,
+                    "yes_guard": yes_guard,
+                    "no_ask": no_ask,
+                    "reason": reason,
+                }
+            )
+        order_mode = str(getattr(args, "end_no_order", "no-ask-low") or "no-ask-low")
+        candidates.sort(key=lambda item: end_no_queue_sort_key(item, order_mode))
+        public = [
+            {
+                "word": item["word"],
+                "ticker": item["ticker"],
+                "no_ask": item.get("no_ask"),
+                "yes_cents": item.get("yes_guard"),
+            }
+            for item in candidates
+        ]
+        return {
+            "candidates": public,
+            "_markets": candidates,
+            "skipped": skipped,
+            "count": len(public),
+            "words": self.remaining_rows(),
+        }
+
+    def sweep_nos(
+        self,
+        *,
+        live: bool = False,
+        count_no: int = 1,
+        slippage_no: int = 60,
+    ) -> dict[str, Any]:
+        _ensure_repo_path()
+        from kalshi_broadcast_word_trader import (
+            flush_deferred_logs,
+            make_client,
+            place_order_for_market,
+        )
+
+        preview = self.end_preview()
+        with self.lock:
+            args = self.args
+        if args is None:
+            raise SportsError("pick a mention market first")
+        count = max(1, min(1000, int(count_no)))
+        slip = max(0, min(99, int(slippage_no)))
+        args.live = bool(live)
+        args.brute_force = False
+        args.brute_price = None
+        args.count = count
+        args.count_no = count
+        args.slippage_cents = slip
+        args.slippage_no_cents = slip
+        client = None
+        if live:
+            client = make_client(
+                args._auth_api_key_id,
+                args._auth_private_key_file,
+                rest_host=args.api_host,
+            )
+        orders: list[dict[str, Any]] = []
+        for item in preview.get("_markets") or []:
+            market = item["market"]
+            ticker = str(item.get("ticker") or "")
+            ok, status, details = place_order_for_market(
+                client=client,
+                args=args,
+                market=market,
+                side="no",
+                action="command-deck-end-no",
+                trigger="command-deck-sweep-nos",
+                trade_action="buy",
+                count_override=count,
+            )
+            self.drop_ticker(ticker, "end_no")
+            orders.append(
+                {
+                    "ok": bool(ok),
+                    "word": item.get("word"),
+                    "ticker": ticker,
+                    "status": str(status or ""),
+                    "filled_count": details.get("filled_count") if isinstance(details, dict) else None,
+                }
+            )
+        flush_deferred_logs(args, reason="command-deck-end-no")
+        queued = len(orders)
+        skipped = preview.get("skipped") or []
+        return {
+            "ok": True,
+            "live": bool(live),
+            "count": count,
+            "queued": queued,
+            "skipped": skipped,
+            "orders": orders,
+            "removed": queued,
+            "words": self.remaining_rows(),
+            "status": (
+                f"SWEEP NOS queued BUY NO x{count} for {queued}; "
+                f"skipped={len(skipped)}"
+            ),
+        }
+
     @staticmethod
     def _yes_high_cents(quote: dict) -> int | None:
         from kalshi_broadcast_word_trader import quote_yes_guard_cents
@@ -493,3 +646,30 @@ def disqualify(event_id: str, ticker: str) -> dict[str, Any]:
         "ticker": row.get("ticker") or ticker,
         "words": SESSION.remaining_rows(),
     }
+
+
+def preview_end(event_id: str) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    body = SESSION.end_preview()
+    return {
+        "ok": True,
+        "count": body["count"],
+        "candidates": body["candidates"],
+        "skipped": body["skipped"],
+        "words": body["words"],
+    }
+
+
+def sweep_nos(
+    event_id: str,
+    *,
+    live: bool = False,
+    count_no: int = 1,
+    slippage_no: int = 60,
+) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    return SESSION.sweep_nos(live=live, count_no=count_no, slippage_no=slippage_no)

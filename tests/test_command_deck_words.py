@@ -277,6 +277,98 @@ class TestWordBuyApi(unittest.TestCase):
         self.assertEqual(dropped[0]["reason"], "no_1")
         self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO"])
 
+    def test_end_preview_skips_heard_and_disqualified(self) -> None:
+        from command_deck.mention import WordSession
+
+        session = WordSession()
+        session.args = object()
+        session.rows = [
+            {"word": "Keep", "ticker": "T-KEEP"},
+            {"word": "SkipD", "ticker": "T-D"},
+            {"word": "SkipH", "ticker": "T-H"},
+        ]
+        session.markets = {
+            "T-KEEP": {"ticker": "T-KEEP"},
+            "T-D": {"ticker": "T-D"},
+            "T-H": {"ticker": "T-H"},
+        }
+        session.disqualified_tickers = {"T-D"}
+        session.heard_tickers = {"T-H"}
+
+        with mock.patch.object(session, "prune_finished", return_value=[]), mock.patch(
+            "kalshi_broadcast_word_trader.should_queue_end_no_order",
+            return_value=(True, "ok", {"no_ask_cents": 12}, 20),
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.market_word",
+            lambda market: market["ticker"],
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.end_no_queue_sort_key",
+            lambda item, mode: item["ticker"],
+        ):
+            body = session.end_preview()
+        self.assertEqual([row["ticker"] for row in body["candidates"]], ["T-KEEP"])
+        reasons = {row["ticker"]: row["reason"] for row in body["skipped"]}
+        self.assertEqual(reasons["T-D"], "disqualified")
+        self.assertEqual(reasons["T-H"], "heard")
+
+    def test_sweep_nos_dry_run_buys_no_not_yes(self) -> None:
+        from command_deck.mention import WordSession
+
+        session = WordSession()
+        session.args = mock.Mock(api_host="https://example")
+        session.rows = [{"word": "Keep", "ticker": "T-KEEP"}]
+        session.markets = {"T-KEEP": {"ticker": "T-KEEP"}}
+        placed: list[dict] = []
+
+        def fake_place(**kwargs):
+            placed.append(kwargs)
+            return True, "DRY RUN BUY NO Keep", {"filled_count": 0}
+
+        with mock.patch.object(session, "prune_finished", return_value=[]), mock.patch(
+            "kalshi_broadcast_word_trader.should_queue_end_no_order",
+            return_value=(True, "ok", {"no_ask_cents": 12}, 20),
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.market_word",
+            lambda _market: "Keep",
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.end_no_queue_sort_key",
+            lambda item, mode: 0,
+        ), mock.patch(
+            "kalshi_broadcast_word_trader.place_order_for_market",
+            fake_place,
+        ), mock.patch("kalshi_broadcast_word_trader.flush_deferred_logs"):
+            body = session.sweep_nos(live=False, count_no=3, slippage_no=60)
+        self.assertEqual(body["queued"], 1)
+        self.assertEqual(placed[0]["side"], "no")
+        self.assertEqual(placed[0]["count_override"], 3)
+        self.assertFalse(placed[0]["args"].brute_force)
+        self.assertEqual(session.rows, [])
+
+    def test_sweep_requires_confirm_and_prod_for_live(self) -> None:
+        try:
+            from fastapi.testclient import TestClient
+            from command_deck.app import app
+        except ImportError:
+            self.skipTest("fastapi not installed")
+        os.environ["COMMAND_DECK_AUTH"] = "0"
+        os.environ["COMMAND_DECK_PROD"] = "0"
+        client = TestClient(app)
+        missing = client.post(
+            "/api/word/sweep-nos",
+            json={"market": "kxworldnewsmention-26oct14", "confirm": False},
+        )
+        self.assertEqual(missing.status_code, 400)
+        live = client.post(
+            "/api/word/sweep-nos",
+            json={
+                "market": "kxworldnewsmention-26oct14",
+                "confirm": True,
+                "live": True,
+            },
+        )
+        self.assertEqual(live.status_code, 400)
+        self.assertIn("LIVE requires", live.json()["detail"])
+
     def test_pty_and_pad_sessions_are_distinct(self) -> None:
         from command_deck.app import TERM, WORDS
 

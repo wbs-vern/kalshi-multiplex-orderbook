@@ -50,6 +50,9 @@ let submitting = false;
 let heardByTicker = {};
 let disqualifyMode = false;
 const disqualifyBtn = document.getElementById("disqualifyBtn");
+const sweepNosBtn = document.getElementById("sweepNosBtn");
+let sweepArmed = false;
+let sweepTimer = 0;
 const venues = { kalshi: true, polymarket: true };
 let termWs = null;
 let term = null;
@@ -851,6 +854,7 @@ function closeWordPad() {
   heardByTicker = {};
   disqualifyMode = false;
   if (disqualifyBtn) disqualifyBtn.classList.remove("on");
+  disarmSweep();
   fetch("/api/word/stop", { method: "POST" }).catch(() => {});
 }
 
@@ -935,6 +939,10 @@ function renderWordPad() {
       btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
+        if (sweepArmed) {
+          disarmSweep();
+          setOrderStatus("SWEEP NOS cancelled");
+        }
         if (disqualifyMode) {
           disqualifyWord(row);
           return;
@@ -966,6 +974,7 @@ async function loadWords(game) {
   heardByTicker = {};
   disqualifyMode = false;
   if (disqualifyBtn) disqualifyBtn.classList.remove("on");
+  disarmSweep();
   renderWordPad();
   setOrderStatus("loading words for " + game.id + " …");
   try {
@@ -1009,8 +1018,98 @@ async function disqualifyWord(row) {
   }
 }
 
+function disarmSweep() {
+  sweepArmed = false;
+  if (sweepTimer) clearTimeout(sweepTimer);
+  sweepTimer = 0;
+  if (sweepNosBtn) {
+    sweepNosBtn.classList.remove("on");
+    sweepNosBtn.textContent = "SWEEP NOS";
+  }
+}
+
+async function armSweepNos() {
+  if (!selected) return;
+  const res = await fetch(
+    "/api/mentions/" + encodeURIComponent(selected.id) + "/end-preview"
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(apiDetail(data, "end preview failed"));
+  const n = Number(data.count) || 0;
+  const names = (data.candidates || []).map((row) => row.word).join(", ");
+  const skipped = (data.skipped || []).length;
+  if (n < 1) {
+    disarmSweep();
+    setOrderStatus("SWEEP NOS: nothing left (skipped " + skipped + ")");
+    return;
+  }
+  sweepArmed = true;
+  if (sweepNosBtn) {
+    sweepNosBtn.classList.add("on");
+    sweepNosBtn.textContent = "CONFIRM " + n + " NOS";
+  }
+  if (sweepTimer) clearTimeout(sweepTimer);
+  sweepTimer = setTimeout(() => {
+    disarmSweep();
+    setOrderStatus("SWEEP NOS disarmed — tap again to arm");
+  }, 15000);
+  const opts = wordOptions();
+  setOrderStatus(
+    "SWEEP NOS armed — tap CONFIRM within 15s to BUY NO x" + opts.count_no
+    + (liveMode ? " LIVE" : " DEMO")
+    + " on: " + names
+    + (skipped ? (" (skipped " + skipped + ")") : "")
+  );
+}
+
+async function confirmSweepNos() {
+  if (!selected) return;
+  const opts = wordOptions();
+  submitting = true;
+  setOrderStatus((liveMode ? "LIVE " : "DEMO ") + "SWEEP NOS…");
+  try {
+    const res = await fetch("/api/word/sweep-nos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        market: selected.id,
+        live: liveMode,
+        count_no: opts.count_no,
+        slippage_no: opts.slippage_no,
+        confirm: true,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(apiDetail(data, "sweep failed"));
+    applyWordsPayload(data, false);
+    setOrderStatus(
+      (data.live ? "LIVE " : "DEMO ") + (data.status || "swept")
+      + (data.orders && data.orders.length
+        ? ("\n" + data.orders.map((row) => row.word + " " + row.status).join("\n"))
+        : "")
+    );
+  } finally {
+    submitting = false;
+    disarmSweep();
+  }
+}
+
+if (sweepNosBtn) {
+  sweepNosBtn.addEventListener("click", async () => {
+    if (submitting) return;
+    try {
+      if (sweepArmed) await confirmSweepNos();
+      else await armSweepNos();
+    } catch (err) {
+      disarmSweep();
+      setOrderStatus("! " + String(err));
+    }
+  });
+}
+
 if (disqualifyBtn) {
   disqualifyBtn.addEventListener("click", () => {
+    disarmSweep();
     disqualifyMode = !disqualifyMode;
     pendingWord = null;
     renderWordPad();
