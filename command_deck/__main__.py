@@ -95,6 +95,11 @@ def main() -> None:
         default=os.environ.get("COMMAND_DECK_SSL_KEYFILE", ""),
         help="PEM private key for --https",
     )
+    parser.add_argument(
+        "--clear-auth",
+        action="store_true",
+        help="Invalidate existing login cookies so the browser must PIN again",
+    )
     args = parser.parse_args()
     if args.sports_trader:
         os.environ["COMMAND_DECK_MODE"] = "sports"
@@ -124,6 +129,11 @@ def main() -> None:
         os.environ["COMMAND_DECK_AUTH"] = "1"
     else:
         os.environ["COMMAND_DECK_AUTH"] = "0"
+    if args.clear_auth:
+        from command_deck.auth import clear_auth
+
+        clear_auth()
+        print("CommandDeck login cookies cleared; PIN again")
     if os.environ.get("COMMAND_DECK_AUTH") == "1":
         from command_deck.auth import ensure_pin
 

@@ -33,7 +33,11 @@ python -m command_deck --word-trader --https \
   --ssl-keyfile /path/to/key.pem
 ```
 
-Then open `https://<host>:18765` and enter the PIN.
+Then open `https://<host>:18765` and enter the PIN. Cookies last 7 days. To force the login form again (same PIN):
+
+```bash
+python -m command_deck --word-trader --https --clear-auth
+```
 
 Per-submit logs (same files as `cmd_adv`):
 

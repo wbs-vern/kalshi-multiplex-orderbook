@@ -63,6 +63,15 @@ def session_secret() -> bytes:
     return key
 
 
+def clear_auth() -> bool:
+    """Drop session.key so existing login cookies fail HMAC. PIN hash stays."""
+    path = session_key_path()
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
+
+
 def hash_pin(pin: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, PBKDF2_ROUNDS)

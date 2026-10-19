@@ -11,7 +11,14 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from command_deck.app import app
-from command_deck.auth import generate_pin, hash_pin, sign_session, valid_session, verify_pin
+from command_deck.auth import (
+    clear_auth,
+    generate_pin,
+    hash_pin,
+    sign_session,
+    valid_session,
+    verify_pin,
+)
 from command_deck.tls import _san
 
 
@@ -66,6 +73,15 @@ class TestCommandDeckAuth(unittest.TestCase):
                 res = client.get("/login")
                 self.assertEqual(res.status_code, 200)
                 self.assertIn("LOG IN", res.text)
+
+    def test_clear_auth_invalidates_cookie(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"COMMAND_DECK_CONFIG_DIR": tmp}):
+                token = sign_session()
+                self.assertTrue(valid_session(token))
+                self.assertTrue(clear_auth())
+                self.assertFalse(valid_session(token))
+                self.assertTrue(valid_session(sign_session()))
 
     def test_main_defaults_to_login(self) -> None:
         with mock.patch.dict(os.environ, {"COMMAND_DECK_AUTH": ""}, clear=False), mock.patch(
