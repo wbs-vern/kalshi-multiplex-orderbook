@@ -41,6 +41,7 @@ let bruteForce = false;
 let brutePrice = 97;
 let MODE = "sports";
 let LIVE_OK = false;
+let pinnedEvent = "";
 let liveMode = false;
 let wordPrefix = "";
 let wordRows = [];
@@ -347,6 +348,7 @@ async function loadGames(refresh) {
     games = catalogByLeague[cacheKey];
     renderFavorites();
     renderGames();
+    if (MODE === "word") focusPinnedEvent();
     return;
   }
   gamesEl.textContent = MODE === "word" ? "scanning Kalshi mentions…" : "loading…";
@@ -371,9 +373,11 @@ async function loadGames(refresh) {
     renderFavorites();
     renderGames();
     if (MODE === "word") {
+      focusPinnedEvent();
       termLog(
         "mentions " + games.length
           + (data.cached ? " cache" : "")
+          + (data.pinned ? (" pinned=" + data.pinned) : "")
           + " scanned=" + (data.scanned ?? "?")
           + " series=" + (data.series ?? "?")
           + " aborted=" + Boolean(data.aborted)
@@ -501,6 +505,21 @@ function wordOptions() {
     brute_force: bruteForce,
     brute_price: bruteForce ? brutePrice : null,
   };
+}
+
+function applyEventPin(event) {
+  pinnedEvent = String(event || "").trim().toLowerCase();
+  if (filterEl) {
+    filterEl.hidden = Boolean(pinnedEvent);
+    if (pinnedEvent) filterEl.value = pinnedEvent;
+  }
+}
+
+function focusPinnedEvent() {
+  if (!pinnedEvent || !games.length) return;
+  selected = games.find((game) => game.id === pinnedEvent) || games[0];
+  setActive();
+  renderGames();
 }
 
 function applyTradeDefaults(data) {
@@ -681,8 +700,9 @@ async function stopTrader() {
   if (termWs) try { termWs.close(); } catch {}
   hideTermFull();
   if (MODE === "word") setLiveMode(false);
-  renderGames();
-  termLog("stopped — pick a mention, then DEMO");
+  if (MODE === "word") focusPinnedEvent();
+  else renderGames();
+  termLog(pinnedEvent ? ("stopped — pinned " + pinnedEvent + ", tap DEMO") : "stopped — pick a mention, then DEMO");
 }
 stopBtn.addEventListener("click", stopTrader);
 const termStopBtn = document.getElementById("termStopBtn");
@@ -746,6 +766,7 @@ async function boot() {
     const data = await res.json();
     applyMode(data.mode || "sports", data.live);
     applyTradeDefaults(data);
+    applyEventPin(data.event);
   } catch {
     applyMode("sports", false);
   }
@@ -758,9 +779,11 @@ async function boot() {
   if (MODE === "word") setLiveMode(false);
   termLog(
     MODE === "word"
-      ? (LIVE_OK
-        ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
-        : "pick a mention, tap letters/words, SUBMIT YES (demo). LIVE needs command-deck --prod")
+      ? (pinnedEvent
+        ? ("pinned " + pinnedEvent + " — tap DEMO")
+        : (LIVE_OK
+          ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
+          : "pick a mention, tap letters/words, SUBMIT YES (demo). LIVE needs command-deck --prod"))
       : "filter, pick a game, then CACHE / LIST / START GAME"
   );
 }

@@ -31,6 +31,7 @@ from command_deck.mode import (
     count_no_default,
     count_yes_default,
     current_mode,
+    event_default,
     live_enabled,
     slippage_no_default,
     slippage_yes_default,
@@ -226,6 +227,7 @@ def meta() -> dict[str, object]:
         "count_no": count_no_default(),
         "slippage_yes": slippage_yes_default(),
         "slippage_no": slippage_no_default(),
+        "event": event_default(),
         "auth": auth_enabled(),
     }
 

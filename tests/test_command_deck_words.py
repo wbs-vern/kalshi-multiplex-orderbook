@@ -67,6 +67,16 @@ class TestLetterPad(unittest.TestCase):
         os.environ.pop("COMMAND_DECK_COUNT_NO", None)
         self.assertEqual(count_yes_default(), 1)
         self.assertEqual(count_no_default(), 1)
+        os.environ["COMMAND_DECK_EVENT"] = "kxmelaniamention-26oct19"
+        from command_deck.mode import event_default
+        from command_deck.catalog import list_mentions
+
+        self.assertEqual(event_default(), "kxmelaniamention-26oct19")
+        pinned = list_mentions()
+        self.assertEqual(len(pinned["games"]), 1)
+        self.assertEqual(pinned["games"][0]["id"], "kxmelaniamention-26oct19")
+        self.assertEqual(pinned["pinned"], "kxmelaniamention-26oct19")
+        os.environ.pop("COMMAND_DECK_EVENT", None)
 
     def test_word_argv_count_defaults_to_one(self) -> None:
         demo = word_argv("kxworldnewsmention-26oct14", live=False)

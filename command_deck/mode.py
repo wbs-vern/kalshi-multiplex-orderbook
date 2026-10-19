@@ -13,6 +13,11 @@ def current_mode() -> str:
     return SPORTS
 
 
+def event_default() -> str:
+    raw = os.environ.get("COMMAND_DECK_EVENT", "").strip().lower()
+    return raw
+
+
 def live_enabled() -> bool:
     raw = os.environ.get("COMMAND_DECK_PROD", "").strip().lower()
     return raw in {"1", "true", "yes", "prod"}

@@ -46,6 +46,12 @@ def main() -> None:
         help="Optional mention filter for --dump-markets",
     )
     parser.add_argument(
+        "--event",
+        default=os.environ.get("COMMAND_DECK_EVENT", ""),
+        metavar="SERIES-EVENT",
+        help="Pin the UI to one mention event (skips the catalog scan)",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="Ignore mention cache and scan Kalshi again",
@@ -133,6 +139,16 @@ def main() -> None:
         except Exception as exc:
             parser.error(str(exc))
         args.brute_force = True
+    if str(args.event or "").strip():
+        from command_deck.sports import SportsError, validate_game_id
+
+        try:
+            args.event = validate_game_id(str(args.event))
+        except SportsError as exc:
+            parser.error(str(exc))
+        os.environ["COMMAND_DECK_EVENT"] = args.event
+    else:
+        os.environ.pop("COMMAND_DECK_EVENT", None)
     os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
     os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
     if args.brute_price is not None:
