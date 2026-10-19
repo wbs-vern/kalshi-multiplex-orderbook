@@ -330,7 +330,6 @@ function renderGames() {
       setActive();
       renderGames();
       termLog("picked " + gameVenueLine(game));
-      if (MODE === "word" && isPhone()) loadWords(game);
     });
     gamesEl.appendChild(btn);
   }
@@ -621,6 +620,13 @@ function setLiveMode(on) {
   termLog(liveMode ? "LIVE orders" : "DEMO — shows what would be submitted");
 }
 
+function startPhonePad(live) {
+  const game = requireGame();
+  if (!game) return;
+  setLiveMode(Boolean(live) && LIVE_OK);
+  loadWords(game);
+}
+
 document.getElementById("startBtn").addEventListener("click", async () => {
   try {
     if (MODE === "word") {
@@ -628,7 +634,7 @@ document.getElementById("startBtn").addEventListener("click", async () => {
         termLog("! LIVE is disabled; relaunch with command-deck --prod");
         return;
       }
-      if (isPhone()) setLiveMode(true);
+      if (isPhone()) startPhonePad(true);
       else await startWord(true);
     } else {
       await startSports();
@@ -639,12 +645,9 @@ document.getElementById("startBtn").addEventListener("click", async () => {
 });
 
 if (demoBtn) demoBtn.addEventListener("click", async () => {
-  if (MODE === "word" && isPhone()) {
-    setLiveMode(false);
-    return;
-  }
   try {
-    await startWord(false);
+    if (MODE === "word" && isPhone()) startPhonePad(false);
+    else await startWord(false);
   } catch (err) {
     termLog("! " + String(err));
   }
