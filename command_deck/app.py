@@ -259,7 +259,9 @@ def sports_games(league: str = "nhl", q: str = "") -> dict[str, object]:
 @app.get("/api/mentions/{market}/words")
 def mention_words(market: str, prefix: str = "") -> dict[str, object]:
     try:
-        rows = load_event_words(market)
+        load_event_words(market)
+        WORDS.prune_finished()
+        rows = WORDS.remaining_rows()
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     words = [row["word"] for row in rows]

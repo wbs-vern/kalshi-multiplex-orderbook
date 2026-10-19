@@ -921,8 +921,7 @@ function renderWordPad() {
       submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
     }
   }
-  if (pendingWord) startQuotePoll();
-  else stopQuotePoll();
+  if (document.body.classList.contains("words-open")) startQuotePoll();
 }
 
 async function loadWords(game) {

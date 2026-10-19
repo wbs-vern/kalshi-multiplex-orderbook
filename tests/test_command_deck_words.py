@@ -209,6 +209,26 @@ class TestWordBuyApi(unittest.TestCase):
         self.assertEqual(dropped[0]["reason"], "yes_99")
         self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO"])
 
+    def test_prune_drops_yes_ask_99_even_with_lower_bid(self) -> None:
+        from command_deck.mention import WordSession
+
+        session = WordSession()
+        session.args = object()
+        session.rows = [{"word": "AI", "ticker": "T-AI"}]
+        session.markets = {"T-AI": {"ticker": "T-AI"}}
+
+        def fake_quote(_args, _market):
+            return {"yes_bid_cents": 40, "yes_ask_cents": 99.0, "mid_yes_cents": 69.5}
+
+        with mock.patch(
+            "kalshi_broadcast_word_trader.latest_quote_for_market",
+            fake_quote,
+        ):
+            dropped = session.prune_finished()
+        self.assertEqual([row["ticker"] for row in dropped], ["T-AI"])
+        self.assertEqual(dropped[0]["reason"], "yes_99")
+        self.assertEqual(session.rows, [])
+
     def test_prune_drops_no_at_yes_1(self) -> None:
         from command_deck.mention import WordSession
 

@@ -275,6 +275,22 @@ class WordSession:
         with self.lock:
             return [dict(row) for row in self.rows]
 
+    @staticmethod
+    def _yes_high_cents(quote: dict) -> int | None:
+        from kalshi_broadcast_word_trader import quote_yes_guard_cents
+
+        vals: list[int] = []
+        guard = quote_yes_guard_cents(quote)
+        if guard is not None:
+            vals.append(int(guard))
+        for key in ("yes_ask_cents", "yes_bid_cents", "mid_yes_cents"):
+            raw = quote.get(key)
+            if isinstance(raw, bool):
+                continue
+            if isinstance(raw, (int, float)):
+                vals.append(int(round(raw)))
+        return max(vals) if vals else None
+
     def prune_finished(
         self,
         yes_at_cents: int = AUTO_FINISH_YES_AT_CENTS,
@@ -288,7 +304,6 @@ class WordSession:
             return []
         from kalshi_broadcast_word_trader import (
             latest_quote_for_market,
-            quote_yes_guard_cents,
             quote_yes_low_finish_cents,
         )
 
@@ -296,7 +311,7 @@ class WordSession:
         for key, market in markets:
             try:
                 quote = latest_quote_for_market(args, market)
-                yes_high = quote_yes_guard_cents(quote)
+                yes_high = self._yes_high_cents(quote)
                 yes_low = quote_yes_low_finish_cents(quote)
             except Exception:
                 continue
