@@ -151,6 +151,13 @@ class TestWordBuyApi(unittest.TestCase):
                 session.open("kxberniemention-26oct18")
         self.assertIn("0 active markets", str(caught.exception))
 
+    def test_pty_and_pad_sessions_are_distinct(self) -> None:
+        from command_deck.app import TERM, WORDS
+
+        self.assertTrue(hasattr(TERM, "start_argv"))
+        self.assertTrue(hasattr(WORDS, "open"))
+        self.assertIsNot(TERM, WORDS)
+
     def test_live_buy_blocked_without_prod(self) -> None:
         try:
             from fastapi.testclient import TestClient

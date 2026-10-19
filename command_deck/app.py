@@ -32,7 +32,7 @@ from command_deck.mode import (
     slippage_no_default,
     slippage_yes_default,
 )
-from command_deck.session import SESSION
+from command_deck.session import SESSION as TERM
 from command_deck.sports import (
     CommandResult,
     SPORTS_PROJECT,
@@ -42,7 +42,7 @@ from command_deck.sports import (
     parse_backends,
     slug_csv,
 )
-from command_deck.mention import SESSION, buy_yes, filter_words, load_event_words, next_letters
+from command_deck.mention import SESSION as WORDS, buy_yes, filter_words, load_event_words, next_letters
 from command_deck.word import cmd_adv_path, word_argv
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -268,10 +268,10 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
         "letters": next_letters(words, prefix),
         "words": filtered,
         "count": len(filtered),
-        "ws_ready": SESSION.ws_ready,
-        "ws_total": SESSION.ws_total,
-        "ws_error": SESSION.ws_error,
-        "auth": SESSION.auth_line,
+        "ws_ready": WORDS.ws_ready,
+        "ws_total": WORDS.ws_total,
+        "ws_error": WORDS.ws_error,
+        "auth": WORDS.auth_line,
     }
 
 
@@ -279,16 +279,16 @@ def mention_words(market: str, prefix: str = "") -> dict[str, object]:
 def mention_quote(market: str, ticker: str) -> dict[str, object]:
     try:
         name = market.strip().lower()
-        if SESSION.event_id != name:
+        if WORDS.event_id != name:
             load_event_words(name)
-        return SESSION.quote(ticker)
+        return WORDS.quote(ticker)
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/word/stop")
 def word_stop() -> dict[str, object]:
-    SESSION.stop()
+    WORDS.stop()
     return {"ok": True, "running": False}
 
 
@@ -341,7 +341,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
         )
         binary = cmd_adv_path()
         argv = [str(binary), *flags]
-        SESSION.start_argv(
+        TERM.start_argv(
             argv,
             req.market.strip().lower(),
             cwd=str(binary.parent),
@@ -360,7 +360,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
 
 @app.get("/api/sports/session")
 def sports_session() -> dict[str, object]:
-    return SESSION.status()
+    return TERM.status()
 
 
 @app.post("/api/sports/start")
@@ -374,7 +374,7 @@ def sports_start(req: StartRequest) -> dict[str, object]:
             slippage=req.slippage,
             backends=names,
         )
-        argv = SESSION.start(args, req.game.strip().lower())
+        argv = TERM.start(args, req.game.strip().lower())
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     game = req.game.strip().lower()
@@ -390,7 +390,7 @@ def sports_start(req: StartRequest) -> dict[str, object]:
 
 @app.post("/api/sports/stop")
 def sports_stop() -> dict[str, object]:
-    SESSION.stop()
+    TERM.stop()
     return {"ok": True, "running": False}
 
 
@@ -405,17 +405,17 @@ async def sports_term(ws: WebSocket) -> None:
     async def pump_out() -> None:
         nonlocal cursor
         while True:
-            cursor, blob = await asyncio.to_thread(SESSION.wait_chunk, cursor, 0.4)
+            cursor, blob = await asyncio.to_thread(TERM.wait_chunk, cursor, 0.4)
             if blob:
                 await ws.send_bytes(blob)
-            elif not SESSION.running():
+            elif not TERM.running():
                 await ws.send_text("[session ended]\n")
                 break
 
     async def pump_in() -> None:
         while True:
             message = await ws.receive_text()
-            SESSION.write(message)
+            TERM.write(message)
 
     try:
         await asyncio.gather(pump_out(), pump_in())

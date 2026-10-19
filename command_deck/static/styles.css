@@ -293,6 +293,7 @@ body.term-full .term {
 }
 body.words-open .games { display: none; }
 body:not(.mode-word) .word-pad { display: none !important; }
+body:not(.phone) .word-pad { display: none !important; }
 button.league:disabled,
 .toolbar button:disabled {
   opacity: 0.4;

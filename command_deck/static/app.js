@@ -329,7 +329,10 @@ function renderGames() {
       setActive();
       renderGames();
       termLog("picked " + gameVenueLine(game));
-      if (MODE === "word") loadWords(game);
+      if (MODE === "word") {
+        if (isPhone()) loadWords(game);
+        else startWord(liveMode).catch((err) => termLog("! " + String(err)));
+      }
     });
     gamesEl.appendChild(btn);
   }
@@ -618,7 +621,8 @@ document.getElementById("startBtn").addEventListener("click", async () => {
         termLog("! LIVE is disabled; relaunch with command-deck --prod");
         return;
       }
-      setLiveMode(true);
+      if (isPhone()) setLiveMode(true);
+      else await startWord(true);
     } else {
       await startSports();
     }
@@ -627,8 +631,16 @@ document.getElementById("startBtn").addEventListener("click", async () => {
   }
 });
 
-if (demoBtn) demoBtn.addEventListener("click", () => {
-  setLiveMode(false);
+if (demoBtn) demoBtn.addEventListener("click", async () => {
+  if (MODE === "word" && isPhone()) {
+    setLiveMode(false);
+    return;
+  }
+  try {
+    await startWord(false);
+  } catch (err) {
+    termLog("! " + String(err));
+  }
 });
 
 async function stopTrader() {
