@@ -48,6 +48,8 @@ let pendingWord = null;
 let quoteTimer = 0;
 let submitting = false;
 let heardByTicker = {};
+let disqualifyMode = false;
+const disqualifyBtn = document.getElementById("disqualifyBtn");
 const venues = { kalshi: true, polymarket: true };
 let termWs = null;
 let term = null;
@@ -836,6 +838,8 @@ function closeWordPad() {
   wordRows = [];
   pendingWord = null;
   heardByTicker = {};
+  disqualifyMode = false;
+  if (disqualifyBtn) disqualifyBtn.classList.remove("on");
   fetch("/api/word/stop", { method: "POST" }).catch(() => {});
 }
 
@@ -884,8 +888,13 @@ function nextLetterButtons(rows) {
 function renderWordPad() {
   const rows = filteredRows();
   if (wordPrefixEl) {
-    wordPrefixEl.textContent = wordPrefix ? ("prefix " + wordPrefix) : (rows.length + " words");
+    if (disqualifyMode) {
+      wordPrefixEl.textContent = wordPrefix ? ("disqualify mode · " + wordPrefix) : "disqualify mode";
+    } else {
+      wordPrefixEl.textContent = wordPrefix ? ("prefix " + wordPrefix) : (rows.length + " words");
+    }
   }
+  if (disqualifyBtn) disqualifyBtn.classList.toggle("on", disqualifyMode);
   if (letterRow) {
     letterRow.innerHTML = "";
     for (const ch of nextLetterButtons(rows)) {
@@ -909,13 +918,17 @@ function renderWordPad() {
       btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
+        if (disqualifyMode) {
+          disqualifyWord(row);
+          return;
+        }
         pendingWord = row;
         renderWordPad();
       });
       wordList.appendChild(btn);
     }
   }
-  if (submitRow) submitRow.hidden = !pendingWord;
+  if (submitRow) submitRow.hidden = disqualifyMode || !pendingWord;
   if (submitYes && pendingWord) {
     const need = rowNeed(pendingWord);
     const heard = rowHeard(pendingWord);
@@ -935,6 +948,8 @@ async function loadWords(game) {
   pendingWord = null;
   wordRows = [];
   heardByTicker = {};
+  disqualifyMode = false;
+  if (disqualifyBtn) disqualifyBtn.classList.remove("on");
   renderWordPad();
   setOrderStatus("loading words for " + game.id + " …");
   try {
@@ -950,6 +965,39 @@ async function loadWords(game) {
   } catch (err) {
     setOrderStatus("! " + String(err));
   }
+}
+
+async function disqualifyWord(row) {
+  if (!selected || !row) return;
+  try {
+    const res = await fetch("/api/word/disqualify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ market: selected.id, ticker: row.ticker }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "disqualify failed");
+    applyWordsPayload(data, false);
+    setOrderStatus(
+      "disqualified " + (data.word || row.word)
+      + " · no YES/NO · " + ((data.words || wordRows).length) + " left"
+    );
+  } catch (err) {
+    setOrderStatus("! " + String(err));
+  }
+}
+
+if (disqualifyBtn) {
+  disqualifyBtn.addEventListener("click", () => {
+    disqualifyMode = !disqualifyMode;
+    pendingWord = null;
+    renderWordPad();
+    setOrderStatus(
+      disqualifyMode
+        ? "disqualify mode — tap a word to remove it (no YES/NO)"
+        : "tap a letter or a word"
+    );
+  });
 }
 
 if (document.getElementById("wordsBackBtn")) {

@@ -43,7 +43,7 @@ from command_deck.sports import (
     parse_backends,
     slug_csv,
 )
-from command_deck.mention import SESSION as WORDS, buy_yes, filter_words, load_event_words, next_letters
+from command_deck.mention import SESSION as WORDS, buy_yes, disqualify, filter_words, load_event_words, next_letters
 from command_deck.word import cmd_adv_path, word_argv
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -121,6 +121,11 @@ class WordBuyRequest(BaseModel):
     brute_price: int | None = None
     count_yes: int = 1
     slippage_yes: int = 60
+
+
+class WordDisqualifyRequest(BaseModel):
+    market: str = Field(min_length=4, max_length=80)
+    ticker: str = Field(min_length=4, max_length=80)
 
 
 class LoginRequest(BaseModel):
@@ -347,6 +352,14 @@ def word_buy(req: WordBuyRequest) -> dict[str, object]:
     except SportsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
+
+
+@app.post("/api/word/disqualify")
+def word_disqualify(req: WordDisqualifyRequest) -> dict[str, object]:
+    try:
+        return disqualify(req.market, req.ticker)
+    except SportsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/mentions")

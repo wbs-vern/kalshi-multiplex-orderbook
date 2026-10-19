@@ -110,6 +110,7 @@ class WordSession:
         self.auth_line = ""
         self.heard_tickers: set[str] = set()
         self.finished_tickers: set[str] = set()
+        self.disqualified_tickers: set[str] = set()
 
     def stop(self) -> None:
         with self.lock:
@@ -126,6 +127,7 @@ class WordSession:
             self.auth_line = ""
             self.heard_tickers = set()
             self.finished_tickers = set()
+            self.disqualified_tickers = set()
             if args is not None:
                 setattr(args, "_orderbook_manager", None)
         if manager is not None:
@@ -267,6 +269,8 @@ class WordSession:
             self.markets.pop(key, None)
             if reason == "heard":
                 self.heard_tickers.add(key)
+            elif reason == "disqualify":
+                self.disqualified_tickers.add(key)
             else:
                 self.finished_tickers.add(key)
             return dict(row) if row else None
@@ -472,3 +476,20 @@ def buy_yes(
         count_yes=count_yes,
         slippage_yes=slippage_yes,
     )
+
+
+def disqualify(event_id: str, ticker: str) -> dict[str, Any]:
+    name = validate_game_id(event_id)
+    if SESSION.event_id != name:
+        SESSION.open(name)
+    row = SESSION.drop_ticker(ticker, "disqualify")
+    if row is None:
+        raise SportsError("word is not on the pad")
+    return {
+        "ok": True,
+        "removed": True,
+        "reason": "disqualify",
+        "word": row.get("word") or "",
+        "ticker": row.get("ticker") or ticker,
+        "words": SESSION.remaining_rows(),
+    }

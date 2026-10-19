@@ -181,6 +181,21 @@ class TestWordBuyApi(unittest.TestCase):
         self.assertNotIn("T-NATO", session.markets)
         self.assertIn("T-NATO", session.heard_tickers)
 
+    def test_disqualify_drops_without_order(self) -> None:
+        from command_deck.mention import WordSession, disqualify
+
+        session = WordSession()
+        session.event_id = "kxworldnewsmention-26oct14"
+        session.rows = [{"word": "NATO", "ticker": "T-NATO"}]
+        session.markets = {"T-NATO": {"ticker": "T-NATO"}}
+        with mock.patch("command_deck.mention.SESSION", session):
+            body = disqualify("kxworldnewsmention-26oct14", "t-nato")
+        self.assertTrue(body["removed"])
+        self.assertEqual(body["reason"], "disqualify")
+        self.assertEqual(session.rows, [])
+        self.assertIn("T-NATO", session.disqualified_tickers)
+        self.assertNotIn("T-NATO", session.heard_tickers)
+
     def test_prune_drops_yes_at_99(self) -> None:
         from command_deck.mention import WordSession
 

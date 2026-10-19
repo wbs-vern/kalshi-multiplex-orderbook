@@ -460,6 +460,9 @@ html.phone .order-status, body.phone .order-status {
   font-size: 0.7rem;
   padding: 0.35rem 0.45rem;
 }
+html.phone .word-pad .toolbar, body.phone .word-pad .toolbar {
+  flex-wrap: wrap;
+}
 html.phone .word-pad .toolbar button, body.phone .word-pad .toolbar button {
   min-height: 2.15rem;
 }
