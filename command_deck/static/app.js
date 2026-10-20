@@ -814,7 +814,8 @@ const orderStatus = document.getElementById("orderStatus");
 
 function setOrderStatus(text, log) {
   if (orderStatus) orderStatus.textContent = text;
-  if (log !== false) termLog(text);
+  const padOpen = document.body.classList.contains("words-open");
+  if (log === true || (log !== false && !padOpen)) termLog(text);
 }
 
 function stopQuotePoll() {

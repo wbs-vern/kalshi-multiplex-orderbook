@@ -215,6 +215,11 @@ button, .league, .game {
   background: #0a101c;
   overflow: hidden;
 }
+.term .xterm-helper-textarea,
+.term .xterm-accessibility {
+  opacity: 0 !important;
+  pointer-events: none;
+}
 body.term-full {
   overflow: hidden;
 }
