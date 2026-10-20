@@ -275,9 +275,9 @@ body:not(.include-letters) #letterClear {
   display: none;
 }
 .words button {
-  min-height: 2.45rem;
-  padding: 0.12rem 0.75rem;
-  font-size: 0.95rem;
+  min-height: 2.3rem;
+  padding: 0.08rem 0.7rem;
+  font-size: 0.88rem;
   letter-spacing: 0.02em;
 }
 #submitRow {
@@ -491,9 +491,9 @@ html.phone .letter, body.phone .letter {
   font-size: 0.9rem;
 }
 html.phone .words button, body.phone .words button {
-  min-height: 2.35rem;
-  font-size: 0.92rem;
-  padding: 0.12rem 0.62rem;
+  min-height: 2.12rem;
+  font-size: 0.84rem;
+  padding: 0.04rem 0.55rem;
 }
 html.phone .order-status, body.phone .order-status {
   min-height: 2.6rem;
