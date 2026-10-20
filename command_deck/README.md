@@ -4,19 +4,22 @@ Same phone UI as `command-deck`, wired to `kalshi_broadcast_word_trader.py`.
 
 ```bash
 pip install -e .
-python -m command_deck --word-trader
-python -m command_deck --word-trader --https
-python -m command_deck --word-trader --prod --brute-force --brute-price 90
-python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
-python -m command_deck --word-trader --cmd-line --dump-markets --refresh
-python -m command_deck --word-trader --https --event kxmelaniamention-26oct19
-python -m command_deck --word-trader --bid-refresh 5
+python -m command_deck --word-trader --prod
+python -m command_deck --word-trader --https --prod
+python -m command_deck --word-trader --https --demo
+python -m command_deck --word-trader --https --demo --live
+python -m command_deck --word-trader --https --prod --live
+python -m command_deck --word-trader --prod --slippage-yes 12 --slippage-no 12
+python -m command_deck --word-trader --prod --cmd-line --dump-markets --refresh
+python -m command_deck --word-trader --https --prod --event kxmelaniamention-26oct19
+python -m command_deck --word-trader --prod --bid-refresh 5
+python -m command_deck --word-trader --prod --include-letters
 ```
 
 Open `http://<host>:18765`. Pick a mention event (e.g. `kxworldnewsmention-26oct14`).
 Letter buttons filter the compact word list. Tap a word, then **SUBMIT YES**.
 Submitted words leave the pad (same as CLI heard). YES at 99¢ and YES at 1¢ (NO finished) auto-drop.
-Count defaults to 1. DEMO prints the would-be BUY YES; LIVE needs `--prod` and keys.
+Same flags as the word trader: `--prod` / `--demo` pick the Kalshi env; omit `--live` for a dry-run; `--live` submits. START opens the pad. Count defaults to 1.
 BRUTE uses the existing 97¢ IOC YES path; otherwise ask+slippage.
 
 ## HTTPS and login

@@ -85,7 +85,7 @@ class TestCommandDeckAuth(unittest.TestCase):
 
     def test_main_defaults_to_login(self) -> None:
         with mock.patch.dict(os.environ, {"COMMAND_DECK_AUTH": ""}, clear=False), mock.patch(
-            "sys.argv", ["command-deck", "--word-trader"]
+            "sys.argv", ["command-deck", "--word-trader", "--prod"]
         ), mock.patch("uvicorn.run") as run, mock.patch(
             "command_deck.auth.ensure_pin", return_value="TestPin12"
         ):

@@ -56,10 +56,26 @@ def main() -> None:
         action="store_true",
         help="Ignore mention cache and scan Kalshi again",
     )
-    parser.add_argument(
+    env = parser.add_mutually_exclusive_group()
+    env.add_argument(
+        "--demo",
+        dest="kalshi_env",
+        action="store_const",
+        const="demo",
+        help="Kalshi demo REST/WS (dry-run unless --live)",
+    )
+    env.add_argument(
         "--prod",
+        dest="kalshi_env",
+        action="store_const",
+        const="prod",
+        help="Kalshi production REST/WS (dry-run unless --live)",
+    )
+    parser.set_defaults(kalshi_env=None)
+    parser.add_argument(
+        "--live",
         action="store_true",
-        help="Enable the LIVE button (real --live trades)",
+        help="Submit real orders on the chosen Kalshi env (needs --demo or --prod)",
     )
     parser.add_argument(
         "--brute-force",
@@ -108,6 +124,11 @@ def main() -> None:
         help="Repaint chip YES asks every N seconds (default 5; 0 = with prune)",
     )
     parser.add_argument(
+        "--include-letters",
+        action="store_true",
+        help="Show A–Z prefix buttons on the pad (off by default)",
+    )
+    parser.add_argument(
         "--login",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -138,6 +159,10 @@ def main() -> None:
         os.environ["COMMAND_DECK_MODE"] = "sports"
     else:
         os.environ["COMMAND_DECK_MODE"] = "word"
+    if os.environ["COMMAND_DECK_MODE"] == "word" and not args.kalshi_env and not args.dump_markets:
+        parser.error("one of the arguments --demo --prod is required")
+    if args.live and not args.kalshi_env:
+        parser.error("--live requires --demo or --prod")
     if args.brute_price is not None:
         from command_deck.word import parse_deck_brute_price
 
@@ -156,7 +181,12 @@ def main() -> None:
         os.environ["COMMAND_DECK_EVENT"] = args.event
     else:
         os.environ.pop("COMMAND_DECK_EVENT", None)
-    os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
+    if args.kalshi_env:
+        os.environ["COMMAND_DECK_KALSHI_ENV"] = args.kalshi_env
+    else:
+        os.environ.pop("COMMAND_DECK_KALSHI_ENV", None)
+    os.environ["COMMAND_DECK_LIVE"] = "1" if args.live else "0"
+    os.environ.pop("COMMAND_DECK_PROD", None)
     os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
     if args.brute_price is not None:
         os.environ["COMMAND_DECK_BRUTE_PRICE"] = str(int(args.brute_price))
@@ -167,6 +197,7 @@ def main() -> None:
     os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
     os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
     os.environ["COMMAND_DECK_BID_REFRESH"] = str(max(0, min(60, int(args.bid_refresh))))
+    os.environ["COMMAND_DECK_INCLUDE_LETTERS"] = "1" if args.include_letters else "0"
     if args.cmd_line or args.dump_markets:
         if not args.dump_markets:
             parser.error("--cmd-line currently supports --dump-markets")
