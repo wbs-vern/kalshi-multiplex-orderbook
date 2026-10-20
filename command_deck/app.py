@@ -33,6 +33,7 @@ from command_deck.mode import (
     count_yes_default,
     current_mode,
     event_default,
+    include_letters_default,
     live_enabled,
     slippage_no_default,
     slippage_yes_default,
@@ -230,6 +231,7 @@ def meta() -> dict[str, object]:
         "slippage_no": slippage_no_default(),
         "event": event_default(),
         "bid_refresh": bid_refresh_default(),
+        "include_letters": include_letters_default(),
         "auth": auth_enabled(),
     }
 

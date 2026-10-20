@@ -108,6 +108,11 @@ def main() -> None:
         help="Repaint chip YES asks every N seconds (default 5; 0 = with prune)",
     )
     parser.add_argument(
+        "--include-letters",
+        action="store_true",
+        help="Show A–Z prefix buttons on the pad (off by default)",
+    )
+    parser.add_argument(
         "--login",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -167,6 +172,7 @@ def main() -> None:
     os.environ["COMMAND_DECK_SLIPPAGE_YES"] = str(max(0, min(99, int(args.slippage_yes))))
     os.environ["COMMAND_DECK_SLIPPAGE_NO"] = str(max(0, min(99, int(args.slippage_no))))
     os.environ["COMMAND_DECK_BID_REFRESH"] = str(max(0, min(60, int(args.bid_refresh))))
+    os.environ["COMMAND_DECK_INCLUDE_LETTERS"] = "1" if args.include_letters else "0"
     if args.cmd_line or args.dump_markets:
         if not args.dump_markets:
             parser.error("--cmd-line currently supports --dump-markets")

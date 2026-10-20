@@ -52,6 +52,7 @@ let heardByTicker = {};
 let wordSort = "yes";
 let bidRefreshMs = 5000;
 let lastBidPaint = 0;
+let includeLetters = false;
 let disqualifyMode = false;
 const disqualifyBtn = document.getElementById("disqualifyBtn");
 const sortBtn = document.getElementById("sortBtn");
@@ -546,6 +547,9 @@ function applyTradeDefaults(data) {
   if (slipEl && Number.isFinite(yes)) slipEl.value = String(Math.max(0, Math.min(99, yes)));
   const refresh = Number(data && data.bid_refresh);
   if (Number.isFinite(refresh)) bidRefreshMs = Math.max(0, Math.min(60, refresh)) * 1000;
+  includeLetters = Boolean(data && data.include_letters);
+  document.body.classList.toggle("include-letters", includeLetters);
+  if (!includeLetters) wordPrefix = "";
 }
 
 function syncBruteUi() {
@@ -938,7 +942,7 @@ function apiDetail(data, fallback) {
 }
 
 function filteredRows() {
-  const needle = wordPrefix.toLowerCase();
+  const needle = includeLetters ? wordPrefix.toLowerCase() : "";
   const rows = needle
     ? wordRows.filter((row) => row.word.toLowerCase().startsWith(needle))
     : wordRows.slice();
@@ -1003,13 +1007,18 @@ function renderWordPad() {
     }
   }
   if (disqualifyBtn) disqualifyBtn.classList.toggle("on", disqualifyMode);
+  if (letterRow) letterRow.hidden = !includeLetters;
+  const letterBack = document.getElementById("letterBack");
+  const letterClear = document.getElementById("letterClear");
+  if (letterBack) letterBack.hidden = !includeLetters;
+  if (letterClear) letterClear.hidden = !includeLetters;
   if (sortBtn) {
     sortBtn.textContent = wordSort === "yes" ? "YES↓" : "A-Z";
     sortBtn.classList.toggle("on", wordSort === "yes");
   }
   if (letterRow) {
     letterRow.innerHTML = "";
-    for (const ch of nextLetterButtons(rows)) {
+    if (includeLetters) for (const ch of nextLetterButtons(rows)) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "league letter";

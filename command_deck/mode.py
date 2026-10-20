@@ -18,6 +18,11 @@ def event_default() -> str:
     return raw
 
 
+def include_letters_default() -> bool:
+    raw = os.environ.get("COMMAND_DECK_INCLUDE_LETTERS", "").strip().lower()
+    return raw in {"1", "true", "yes", "letters"}
+
+
 def live_enabled() -> bool:
     raw = os.environ.get("COMMAND_DECK_PROD", "").strip().lower()
     return raw in {"1", "true", "yes", "prod"}

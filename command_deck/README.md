@@ -11,6 +11,7 @@ python -m command_deck --word-trader --slippage-yes 12 --slippage-no 12
 python -m command_deck --word-trader --cmd-line --dump-markets --refresh
 python -m command_deck --word-trader --https --event kxmelaniamention-26oct19
 python -m command_deck --word-trader --bid-refresh 5
+python -m command_deck --word-trader --include-letters
 ```
 
 Open `http://<host>:18765`. Pick a mention event (e.g. `kxworldnewsmention-26oct14`).

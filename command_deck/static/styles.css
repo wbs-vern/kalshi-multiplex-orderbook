@@ -261,6 +261,14 @@ body.term-full .term {
   max-height: 36vh;
   overflow: auto;
 }
+body:not(.include-letters) .words {
+  max-height: 52vh;
+}
+body:not(.include-letters) #letterRow,
+body:not(.include-letters) #letterBack,
+body:not(.include-letters) #letterClear {
+  display: none;
+}
 .words button {
   min-height: 2.2rem;
   padding: 0 0.65rem;
