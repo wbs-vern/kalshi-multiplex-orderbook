@@ -442,6 +442,32 @@ html.phone .words, body.phone .words {
   max-height: 38vh;
   overflow: auto;
 }
+html.phone.words-open .word-pad,
+body.phone.words-open .word-pad {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+html.phone.words-open .words,
+body.phone.words-open .words {
+  flex: 1 1 auto;
+  max-height: none;
+}
+html.phone.words-open .term-wrap,
+body.phone.words-open .term-wrap {
+  flex: 0 0 auto;
+  min-height: 3.2rem;
+  max-height: 9vh;
+}
+html.phone.words-open .term,
+body.phone.words-open .term {
+  min-height: 2.6rem;
+  max-height: 7vh;
+}
+html.phone.words-open .order-status,
+body.phone.words-open .order-status {
+  min-height: 2.2rem;
+  max-height: 7vh;
+}
 html.phone #submitYes, body.phone #submitYes {
   min-height: 2.8rem;
   width: 100%;
