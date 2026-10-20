@@ -321,9 +321,9 @@ def _pad_payload(
 
 
 @app.get("/api/mentions/{market}/words")
-def mention_words(market: str, prefix: str = "") -> dict[str, object]:
+def mention_words(market: str, prefix: str = "", refresh: bool = False) -> dict[str, object]:
     try:
-        rows = load_event_words(market)
+        rows = load_event_words(market, force=refresh)
         if WORDS.args is not None:
             WORDS.prune_finished()
             rows = WORDS.remaining_rows()

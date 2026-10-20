@@ -467,6 +467,11 @@ const refreshMentionsBtn = document.getElementById("refreshMentionsBtn");
 if (refreshMentionsBtn) {
   refreshMentionsBtn.addEventListener("click", async () => {
     if (MODE !== "word") return;
+    if (document.body.classList.contains("words-open") && selected) {
+      termLog("refreshing orderbook " + selected.id);
+      await loadWords(selected, true);
+      return;
+    }
     termLog("refreshing mention catalog…");
     await loadGames(true);
   });
@@ -668,7 +673,7 @@ function startPhonePad(live) {
   const game = requireGame();
   if (!game) return;
   setLiveMode(Boolean(live) && LIVE_OK);
-  loadWords(game);
+  loadWords(game, true);
 }
 
 document.getElementById("startBtn").addEventListener("click", async () => {
@@ -1051,20 +1056,32 @@ function renderWordPad() {
   }
 }
 
-async function loadWords(game) {
+async function loadWords(game, refreshBooks) {
   if (!game) return;
+  const keepPad = Boolean(refreshBooks) && document.body.classList.contains("words-open");
   showWordPad();
-  wordPrefix = "";
-  pendingWord = null;
-  wordRows = [];
-  heardByTicker = {};
-  disqualifyMode = false;
-  if (disqualifyBtn) disqualifyBtn.classList.remove("on");
-  disarmSweep();
-  renderWordPad();
-  setOrderStatus("loading words for " + game.id + " …");
+  stopQuotePoll();
+  lastBidPaint = 0;
+  if (!keepPad) {
+    wordPrefix = "";
+    pendingWord = null;
+    wordRows = [];
+    heardByTicker = {};
+    disqualifyMode = false;
+    if (disqualifyBtn) disqualifyBtn.classList.remove("on");
+    disarmSweep();
+    renderWordPad();
+  }
+  setOrderStatus(
+    refreshBooks
+      ? ("refreshing orderbook " + game.id + " …")
+      : ("loading words for " + game.id + " …")
+  );
   try {
-    const res = await fetch("/api/mentions/" + encodeURIComponent(game.id) + "/words");
+    const res = await fetch(
+      "/api/mentions/" + encodeURIComponent(game.id) + "/words"
+      + (refreshBooks ? "?refresh=1" : "")
+    );
     const data = await res.json();
     if (!res.ok) throw new Error(apiDetail(data, "words failed"));
     if (data.empty) {

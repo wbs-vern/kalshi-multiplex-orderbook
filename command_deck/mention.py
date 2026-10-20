@@ -138,11 +138,16 @@ class WordSession:
             except Exception:
                 pass
 
-    def open(self, event_id: str) -> list[dict[str, str]]:
+    def open(self, event_id: str, *, force: bool = False) -> list[dict[str, str]]:
         name = validate_game_id(event_id)
         with self.lock:
-            if self.event_id == name and self.rows:
+            if not force and self.event_id == name and self.rows:
                 return list(self.rows)
+            keep_heard = set(self.heard_tickers) if force and self.event_id == name else set()
+            keep_finished = set(self.finished_tickers) if force and self.event_id == name else set()
+            keep_disqualified = (
+                set(self.disqualified_tickers) if force and self.event_id == name else set()
+            )
         self.stop()
         _ensure_repo_path()
         from kalshi_broadcast_word_trader import (
@@ -205,6 +210,12 @@ class WordSession:
             rows.append({"word": word, "ticker": ticker, "need": int(need)})
             by_ticker[key] = market
         rows.sort(key=lambda row: row["word"].lower())
+        skip = keep_heard | keep_finished | keep_disqualified
+        if skip:
+            rows = [row for row in rows if str(row.get("ticker") or "").upper() not in skip]
+            for key in list(by_ticker):
+                if key in skip:
+                    by_ticker.pop(key, None)
 
         ws_error = ""
         ws_ready = 0
@@ -246,6 +257,9 @@ class WordSession:
             self.ws_total = len(tickers)
             self.ws_error = ws_error
             self.auth_line = auth_line
+            self.heard_tickers = keep_heard
+            self.finished_tickers = keep_finished
+            self.disqualified_tickers = keep_disqualified
         return list(rows)
 
     def _refresh_ws_ready(self, args) -> int:
@@ -625,8 +639,8 @@ class WordSession:
 SESSION = WordSession()
 
 
-def load_event_words(event_id: str) -> list[dict[str, str]]:
-    return SESSION.open(event_id)
+def load_event_words(event_id: str, *, force: bool = False) -> list[dict[str, str]]:
+    return SESSION.open(event_id, force=force)
 
 
 def reset_word_cache() -> None:
