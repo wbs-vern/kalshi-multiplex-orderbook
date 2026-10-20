@@ -41,6 +41,7 @@ let bruteForce = false;
 let brutePrice = 97;
 let MODE = "sports";
 let LIVE_OK = false;
+let LIVE_ONLY = false;
 let pinnedEvent = "";
 let liveMode = false;
 let wordPrefix = "";
@@ -213,21 +214,28 @@ function applyPhone() {
   }
 }
 
-function applyMode(mode, live) {
+function applyMode(mode, live, liveOnly) {
   MODE = mode === "word" ? "word" : "sports";
   LIVE_OK = Boolean(live);
+  LIVE_ONLY = Boolean(liveOnly) && LIVE_OK && MODE === "word";
   document.body.classList.toggle("mode-word", MODE === "word");
   document.documentElement.classList.toggle("mode-word", MODE === "word");
+  document.body.classList.toggle("live-only", LIVE_ONLY);
+  const liveBadge = document.getElementById("liveBadge");
+  if (liveBadge) liveBadge.hidden = !LIVE_ONLY;
   for (const el of document.querySelectorAll(".word-only")) el.hidden = MODE !== "word";
   for (const el of document.querySelectorAll(".sports-only")) el.hidden = MODE === "word";
+  if (demoBtn) demoBtn.hidden = MODE !== "word" || LIVE_ONLY;
   const startBtn = document.getElementById("startBtn");
   if (MODE === "word") {
     venues.kalshi = true;
     venues.polymarket = false;
     filterEl.placeholder = "filter mentions — try wfc";
-    startBtn.textContent = "LIVE";
+    startBtn.textContent = LIVE_ONLY ? "START" : "LIVE";
     startBtn.disabled = !LIVE_OK;
-    startBtn.title = LIVE_OK ? "live trading" : "launch command-deck --prod to enable LIVE";
+    startBtn.title = LIVE_ONLY
+      ? "LIVE orders"
+      : (LIVE_OK ? "live trading" : "launch command-deck --live to enable live orders");
   } else {
     venues.kalshi = true;
     venues.polymarket = true;
@@ -666,8 +674,9 @@ async function startWord(live) {
 }
 
 function setLiveMode(on) {
+  if (LIVE_ONLY) on = true;
   liveMode = Boolean(on) && LIVE_OK;
-  if (demoBtn) demoBtn.classList.toggle("on", !liveMode);
+  if (demoBtn) demoBtn.classList.toggle("on", !LIVE_ONLY && !liveMode);
   const startBtn = document.getElementById("startBtn");
   if (startBtn) startBtn.classList.toggle("on", liveMode);
   termLog(liveMode ? "LIVE orders" : "DEMO — shows what would be submitted");
@@ -684,7 +693,7 @@ document.getElementById("startBtn").addEventListener("click", async () => {
   try {
     if (MODE === "word") {
       if (!LIVE_OK) {
-        termLog("! LIVE is disabled; relaunch with command-deck --prod");
+        termLog("! LIVE is disabled; relaunch with command-deck --live");
         return;
       }
       if (isPhone()) startPhonePad(true);
@@ -714,10 +723,14 @@ async function stopTrader() {
   setActive();
   if (termWs) try { termWs.close(); } catch {}
   hideTermFull();
-  if (MODE === "word") setLiveMode(false);
+  if (MODE === "word") setLiveMode(LIVE_ONLY);
   if (MODE === "word") focusPinnedEvent();
   else renderGames();
-  termLog(pinnedEvent ? ("stopped — pinned " + pinnedEvent + ", tap DEMO") : "stopped — pick a mention, then DEMO");
+  termLog(
+    pinnedEvent
+      ? ("stopped — pinned " + pinnedEvent + (LIVE_ONLY ? ", tap START" : ", tap DEMO"))
+      : (LIVE_ONLY ? "stopped — pick a mention, then START (LIVE)" : "stopped — pick a mention, then DEMO")
+  );
 }
 stopBtn.addEventListener("click", stopTrader);
 const termStopBtn = document.getElementById("termStopBtn");
@@ -779,11 +792,11 @@ async function boot() {
   try {
     const res = await fetch("/api/meta");
     const data = await res.json();
-    applyMode(data.mode || "sports", data.live);
+    applyMode(data.mode || "sports", data.live, data.live_only);
     applyTradeDefaults(data);
     applyEventPin(data.event);
   } catch {
-    applyMode("sports", false);
+    applyMode("sports", false, false);
   }
   renderLeagues();
   renderVenues();
@@ -791,14 +804,18 @@ async function boot() {
   loadGames();
   ensureTerm();
   syncBruteUi();
-  if (MODE === "word") setLiveMode(false);
+  if (MODE === "word") setLiveMode(LIVE_ONLY);
   termLog(
     MODE === "word"
-      ? (pinnedEvent
-        ? ("pinned " + pinnedEvent + " — tap DEMO")
-        : (LIVE_OK
-          ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
-          : "pick a mention, tap letters/words, SUBMIT YES (demo). LIVE needs command-deck --prod"))
+      ? (LIVE_ONLY
+        ? (pinnedEvent
+          ? ("LIVE · pinned " + pinnedEvent + " — tap START")
+          : "LIVE — pick a mention, tap START, SUBMIT YES is a real order")
+        : (pinnedEvent
+          ? ("pinned " + pinnedEvent + " — tap DEMO")
+          : (LIVE_OK
+            ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
+            : "pick a mention, tap letters/words, SUBMIT YES (demo). Live needs command-deck --live")))
       : "filter, pick a game, then CACHE / LIST / START GAME"
   );
 }
@@ -1002,9 +1019,13 @@ function renderWordPad() {
   const rows = filteredRows();
   if (wordPrefixEl) {
     if (disqualifyMode) {
+      wordPrefixEl.hidden = false;
       wordPrefixEl.textContent = wordPrefix ? ("disqualify mode · " + wordPrefix) : "disqualify mode";
-    } else {
+    } else if (includeLetters) {
+      wordPrefixEl.hidden = false;
       wordPrefixEl.textContent = wordPrefix ? ("prefix " + wordPrefix) : (rows.length + " words");
+    } else {
+      wordPrefixEl.hidden = true;
     }
   }
   if (disqualifyBtn) disqualifyBtn.classList.toggle("on", disqualifyMode);

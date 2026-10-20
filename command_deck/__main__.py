@@ -59,7 +59,12 @@ def main() -> None:
     parser.add_argument(
         "--prod",
         action="store_true",
-        help="Enable the LIVE button (real --live trades)",
+        help="Enable the LIVE button (real trades). Prefer --live for live-only.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Live orders only: hide DEMO, START submits for real (implies --prod)",
     )
     parser.add_argument(
         "--brute-force",
@@ -161,7 +166,10 @@ def main() -> None:
         os.environ["COMMAND_DECK_EVENT"] = args.event
     else:
         os.environ.pop("COMMAND_DECK_EVENT", None)
+    if args.live:
+        args.prod = True
     os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
+    os.environ["COMMAND_DECK_LIVE"] = "1" if args.live else "0"
     os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
     if args.brute_price is not None:
         os.environ["COMMAND_DECK_BRUTE_PRICE"] = str(int(args.brute_price))

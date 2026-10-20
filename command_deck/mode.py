@@ -23,7 +23,14 @@ def include_letters_default() -> bool:
     return raw in {"1", "true", "yes", "letters"}
 
 
+def live_only_default() -> bool:
+    raw = os.environ.get("COMMAND_DECK_LIVE", "").strip().lower()
+    return raw in {"1", "true", "yes", "live"}
+
+
 def live_enabled() -> bool:
+    if live_only_default():
+        return True
     raw = os.environ.get("COMMAND_DECK_PROD", "").strip().lower()
     return raw in {"1", "true", "yes", "prod"}
 

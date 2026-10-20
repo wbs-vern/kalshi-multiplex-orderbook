@@ -14,6 +14,8 @@ from command_deck.mode import (
     count_no_default,
     count_yes_default,
     include_letters_default,
+    live_enabled,
+    live_only_default,
     slippage_no_default,
     slippage_yes_default,
 )
@@ -73,6 +75,14 @@ class TestLetterPad(unittest.TestCase):
         os.environ["COMMAND_DECK_INCLUDE_LETTERS"] = "1"
         self.assertTrue(include_letters_default())
         os.environ.pop("COMMAND_DECK_INCLUDE_LETTERS", None)
+        os.environ.pop("COMMAND_DECK_LIVE", None)
+        os.environ["COMMAND_DECK_PROD"] = "0"
+        self.assertFalse(live_only_default())
+        self.assertFalse(live_enabled())
+        os.environ["COMMAND_DECK_LIVE"] = "1"
+        self.assertTrue(live_only_default())
+        self.assertTrue(live_enabled())
+        os.environ.pop("COMMAND_DECK_LIVE", None)
         os.environ["COMMAND_DECK_EVENT"] = "kxmelaniamention-26oct19"
         from command_deck.mode import event_default
         from command_deck.catalog import list_mentions

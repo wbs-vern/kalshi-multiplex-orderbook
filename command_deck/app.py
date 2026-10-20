@@ -35,6 +35,7 @@ from command_deck.mode import (
     event_default,
     include_letters_default,
     live_enabled,
+    live_only_default,
     slippage_no_default,
     slippage_yes_default,
 )
@@ -223,6 +224,7 @@ def meta() -> dict[str, object]:
         },
         "polymarketEnabled": mode != WORD,
         "live": live_enabled(),
+        "live_only": live_only_default(),
         "brute_force": brute_default(),
         "brute_price": brute_price_default() or 97,
         "count_yes": count_yes_default(),
@@ -373,7 +375,7 @@ def word_buy(req: WordBuyRequest) -> dict[str, object]:
     if req.live and not live_enabled():
         raise HTTPException(
             status_code=400,
-            detail="LIVE requires command-deck --prod",
+            detail="LIVE requires command-deck --live",
         )
     try:
         result = buy_yes(
@@ -426,7 +428,7 @@ def word_sweep_nos(req: WordSweepRequest) -> dict[str, object]:
     if req.live and not live_enabled():
         raise HTTPException(
             status_code=400,
-            detail="LIVE requires command-deck --prod",
+            detail="LIVE requires command-deck --live",
         )
     try:
         return sweep_nos(
@@ -453,7 +455,7 @@ def word_start(req: WordStartRequest) -> dict[str, object]:
     if req.live and not live_enabled():
         raise HTTPException(
             status_code=400,
-            detail="LIVE requires command-deck --prod",
+            detail="LIVE requires command-deck --live",
         )
     try:
         flags = word_argv(

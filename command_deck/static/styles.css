@@ -52,6 +52,20 @@ h2 {
 .status, .active { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.92rem; }
 .status.ok, .active.on { color: var(--accent); }
 .status.bad { color: var(--warn); }
+.live-badge {
+  margin: 0;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 28%, var(--btn));
+  color: #ffe8e8;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+body.live-only #startBtn {
+  background: color-mix(in srgb, var(--warn) 32%, var(--btn));
+  outline: 2px solid var(--warn);
+}
 
 .leagues, .toolbar, .games {
   display: flex;
