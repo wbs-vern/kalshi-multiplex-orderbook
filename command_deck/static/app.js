@@ -1111,10 +1111,13 @@ async function disqualifyWord(row) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "disqualify failed");
+    disqualifyMode = false;
+    pendingWord = null;
     applyWordsPayload(data, false);
+    renderWordPad();
     setOrderStatus(
       "disqualified " + (data.word || row.word)
-      + " · no YES/NO · " + ((data.words || wordRows).length) + " left"
+      + " · " + ((data.words || wordRows).length) + " left · tap YES"
     );
   } catch (err) {
     setOrderStatus("! " + String(err));
