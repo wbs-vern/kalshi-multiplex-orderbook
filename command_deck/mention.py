@@ -162,11 +162,13 @@ class WordSession:
             wait_for_ws_snapshots,
         )
 
+        from command_deck.mode import kalshi_env_flag
+
         args = _parse_trader_argv(
             [
                 "kalshi_broadcast_word_trader.py",
                 name,
-                "--prod",
+                kalshi_env_flag(),
                 "--ws-wait-seconds",
                 "8",
                 "--no-defer-log-writes",

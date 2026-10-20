@@ -23,16 +23,24 @@ def include_letters_default() -> bool:
     return raw in {"1", "true", "yes", "letters"}
 
 
+def kalshi_env_default() -> str:
+    raw = os.environ.get("COMMAND_DECK_KALSHI_ENV", "").strip().lower()
+    if raw in {"demo", "prod"}:
+        return raw
+    return ""
+
+
+def kalshi_env_flag() -> str:
+    return "--demo" if kalshi_env_default() == "demo" else "--prod"
+
+
 def live_only_default() -> bool:
-    raw = os.environ.get("COMMAND_DECK_LIVE", "").strip().lower()
-    return raw in {"1", "true", "yes", "live"}
+    return live_enabled()
 
 
 def live_enabled() -> bool:
-    if live_only_default():
-        return True
-    raw = os.environ.get("COMMAND_DECK_PROD", "").strip().lower()
-    return raw in {"1", "true", "yes", "prod"}
+    raw = os.environ.get("COMMAND_DECK_LIVE", "").strip().lower()
+    return raw in {"1", "true", "yes", "live"}
 
 
 def brute_default() -> bool:

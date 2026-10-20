@@ -14,6 +14,7 @@ from command_deck.mode import (
     count_no_default,
     count_yes_default,
     include_letters_default,
+    kalshi_env_default,
     live_enabled,
     live_only_default,
     slippage_no_default,
@@ -76,13 +77,18 @@ class TestLetterPad(unittest.TestCase):
         self.assertTrue(include_letters_default())
         os.environ.pop("COMMAND_DECK_INCLUDE_LETTERS", None)
         os.environ.pop("COMMAND_DECK_LIVE", None)
-        os.environ["COMMAND_DECK_PROD"] = "0"
+        os.environ.pop("COMMAND_DECK_PROD", None)
+        os.environ["COMMAND_DECK_KALSHI_ENV"] = "prod"
+        self.assertEqual(kalshi_env_default(), "prod")
         self.assertFalse(live_only_default())
         self.assertFalse(live_enabled())
         os.environ["COMMAND_DECK_LIVE"] = "1"
         self.assertTrue(live_only_default())
         self.assertTrue(live_enabled())
         os.environ.pop("COMMAND_DECK_LIVE", None)
+        os.environ["COMMAND_DECK_KALSHI_ENV"] = "demo"
+        self.assertEqual(kalshi_env_default(), "demo")
+        os.environ.pop("COMMAND_DECK_KALSHI_ENV", None)
         os.environ["COMMAND_DECK_EVENT"] = "kxmelaniamention-26oct19"
         from command_deck.mode import event_default
         from command_deck.catalog import list_mentions
@@ -95,11 +101,19 @@ class TestLetterPad(unittest.TestCase):
         os.environ.pop("COMMAND_DECK_EVENT", None)
 
     def test_word_argv_count_defaults_to_one(self) -> None:
-        demo = word_argv("kxworldnewsmention-26oct14", live=False)
+        demo = word_argv("kxworldnewsmention-26oct14", live=False, kalshi_env="prod")
         self.assertEqual(demo[demo.index("--count-yes") + 1], "1")
+        self.assertIn("--prod", demo)
         self.assertNotIn("--live", demo)
-        live = word_argv("kxworldnewsmention-26oct14", live=True, brute_force=True, count_yes=1)
+        demo_env = word_argv("kxworldnewsmention-26oct14", live=False, kalshi_env="demo")
+        self.assertIn("--demo", demo_env)
+        self.assertNotIn("--live", demo_env)
+        live = word_argv("kxworldnewsmention-26oct14", live=True, brute_force=True, count_yes=1, kalshi_env="prod")
         self.assertIn("--live", live)
+        self.assertIn("--prod", live)
+        live_demo = word_argv("kxworldnewsmention-26oct14", live=True, kalshi_env="demo")
+        self.assertIn("--demo", live_demo)
+        self.assertIn("--live", live_demo)
         self.assertIn("--brute-force", live)
         self.assertNotIn("--brute-price", live)
         self.assertNotIn("--slippage-yes", live)
@@ -115,7 +129,7 @@ class TestLetterPad(unittest.TestCase):
 class TestWordBuyApi(unittest.TestCase):
     def setUp(self) -> None:
         os.environ["COMMAND_DECK_MODE"] = "word"
-        os.environ["COMMAND_DECK_PROD"] = "0"
+        os.environ["COMMAND_DECK_LIVE"] = "0"
         os.environ["COMMAND_DECK_AUTH"] = "0"
 
     def test_words_endpoint_and_demo_buy(self) -> None:
@@ -415,7 +429,7 @@ class TestWordBuyApi(unittest.TestCase):
         except ImportError:
             self.skipTest("fastapi not installed")
         os.environ["COMMAND_DECK_AUTH"] = "0"
-        os.environ["COMMAND_DECK_PROD"] = "0"
+        os.environ["COMMAND_DECK_LIVE"] = "0"
         client = TestClient(app)
         missing = client.post(
             "/api/word/sweep-nos",

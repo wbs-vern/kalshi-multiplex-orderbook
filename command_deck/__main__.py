@@ -56,15 +56,26 @@ def main() -> None:
         action="store_true",
         help="Ignore mention cache and scan Kalshi again",
     )
-    parser.add_argument(
-        "--prod",
-        action="store_true",
-        help="Enable the LIVE button (real trades). Prefer --live for live-only.",
+    env = parser.add_mutually_exclusive_group()
+    env.add_argument(
+        "--demo",
+        dest="kalshi_env",
+        action="store_const",
+        const="demo",
+        help="Kalshi demo REST/WS (dry-run unless --live)",
     )
+    env.add_argument(
+        "--prod",
+        dest="kalshi_env",
+        action="store_const",
+        const="prod",
+        help="Kalshi production REST/WS (dry-run unless --live)",
+    )
+    parser.set_defaults(kalshi_env=None)
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Live orders only: hide DEMO, START submits for real (implies --prod)",
+        help="Submit real orders on the chosen Kalshi env (needs --demo or --prod)",
     )
     parser.add_argument(
         "--brute-force",
@@ -148,6 +159,10 @@ def main() -> None:
         os.environ["COMMAND_DECK_MODE"] = "sports"
     else:
         os.environ["COMMAND_DECK_MODE"] = "word"
+    if os.environ["COMMAND_DECK_MODE"] == "word" and not args.kalshi_env and not args.dump_markets:
+        parser.error("one of the arguments --demo --prod is required")
+    if args.live and not args.kalshi_env:
+        parser.error("--live requires --demo or --prod")
     if args.brute_price is not None:
         from command_deck.word import parse_deck_brute_price
 
@@ -166,10 +181,12 @@ def main() -> None:
         os.environ["COMMAND_DECK_EVENT"] = args.event
     else:
         os.environ.pop("COMMAND_DECK_EVENT", None)
-    if args.live:
-        args.prod = True
-    os.environ["COMMAND_DECK_PROD"] = "1" if args.prod else "0"
+    if args.kalshi_env:
+        os.environ["COMMAND_DECK_KALSHI_ENV"] = args.kalshi_env
+    else:
+        os.environ.pop("COMMAND_DECK_KALSHI_ENV", None)
     os.environ["COMMAND_DECK_LIVE"] = "1" if args.live else "0"
+    os.environ.pop("COMMAND_DECK_PROD", None)
     os.environ["COMMAND_DECK_BRUTE"] = "1" if args.brute_force else "0"
     if args.brute_price is not None:
         os.environ["COMMAND_DECK_BRUTE_PRICE"] = str(int(args.brute_price))

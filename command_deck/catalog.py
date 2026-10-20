@@ -15,9 +15,25 @@ from command_deck.slugs import parse_kalshi_game
 from command_deck.sports import SportsError
 
 EVENTS_HOST = "https://api.elections.kalshi.com/trade-api/v2"
+DEMO_EVENTS_HOST = "https://external-api.demo.kalshi.co/trade-api/v2"
 USER_AGENT = "command-deck/0.1"
 CACHE_TTL_S = 300
 MENTIONS_KEY = "mentions-v3"
+
+
+def mention_events_host() -> str:
+    from command_deck.mode import kalshi_env_default
+
+    if kalshi_env_default() == "demo":
+        return DEMO_EVENTS_HOST
+    return EVENTS_HOST
+
+
+def mentions_key() -> str:
+    from command_deck.mode import kalshi_env_default
+
+    env = kalshi_env_default() or "prod"
+    return f"{MENTIONS_KEY}-{env}"
 MENTION_SERIES_TTL_S = 24 * 3600
 MENTION_EVENT_TTL_S = 12 * 3600
 MENTION_WINDOW_DAYS = 7
@@ -67,9 +83,15 @@ def _disk_path(league: str) -> Path:
     return cache_dir() / f"catalog-{league}.json"
 
 
-def _get_json(path: str, params: dict[str, str], *, retries: int = 3) -> dict:
+def _get_json(
+    path: str,
+    params: dict[str, str],
+    *,
+    retries: int = 3,
+    host: str | None = None,
+) -> dict:
     query = urllib.parse.urlencode(params)
-    url = EVENTS_HOST + path + "?" + query
+    url = (host or EVENTS_HOST) + path + "?" + query
     req = urllib.request.Request(
         url,
         headers={"Accept": "application/json", "User-Agent": USER_AGENT},
@@ -86,7 +108,7 @@ def _get_json(path: str, params: dict[str, str], *, retries: int = 3) -> dict:
             except ValueError:
                 wait = 2
             time.sleep(max(1, min(15, wait)))
-            return _get_json(path, params, retries=retries - 1)
+            return _get_json(path, params, retries=retries - 1, host=host)
         if exc.code == 429:
             raise SportsError("kalshi catalog rate limited") from exc
         raise SportsError(f"kalshi catalog failed: {exc}") from exc
@@ -165,14 +187,15 @@ def _write_cache(league: str, games: list[dict[str, str]], **extra: object) -> N
 def reset_mention_event_cache() -> None:
     root = cache_dir()
     with _lock:
-        drop = [key for key in _mem if key == MENTIONS_KEY or key.startswith("mev-")]
+        key_name = mentions_key()
+        drop = [key for key in _mem if key == key_name or key.startswith("mev-")]
         for key in drop:
             _mem.pop(key, None)
     if not root.is_dir():
         return
     for path in root.glob("catalog-*.json"):
         name = path.name
-        if name == f"catalog-{MENTIONS_KEY}.json" or name.startswith("catalog-mev-"):
+        if name == f"catalog-{mentions_key()}.json" or name.startswith("catalog-mev-"):
             try:
                 path.unlink()
             except OSError:
@@ -286,12 +309,17 @@ def _mention_event(
 
 
 def _mention_series() -> list[dict[str, str]]:
+    from command_deck.mode import kalshi_env_default
+
+    key = f"mention-series-{kalshi_env_default() or 'prod'}"
     cached = _read_mem(
-        "mention-series", allow_stale=False, ttl=MENTION_SERIES_TTL_S
-    ) or _read_disk("mention-series", allow_stale=False, ttl=MENTION_SERIES_TTL_S)
+        key, allow_stale=False, ttl=MENTION_SERIES_TTL_S
+    ) or _read_disk(key, allow_stale=False, ttl=MENTION_SERIES_TTL_S)
     if cached is not None:
         return cached
-    data = _get_json("/series", {"category": "Mentions"})
+    data = _get_json(
+        "/series", {"category": "Mentions"}, host=mention_events_host()
+    )
     out: list[dict[str, str]] = []
     for row in data.get("series") or []:
         if not isinstance(row, dict):
@@ -312,12 +340,14 @@ def _mention_series() -> list[dict[str, str]]:
                 "backends": "kalshi",
             }
         )
-    _write_cache("mention-series", out)
+    _write_cache(key, out)
     return out
 
 
 def _events_for_series(series: str) -> tuple[list[dict[str, str]], bool]:
-    key = f"mev-{series.lower()}"
+    from command_deck.mode import kalshi_env_default
+
+    key = f"mev-{kalshi_env_default() or 'prod'}-{series.lower()}"
     cached = _read_mem(key, allow_stale=False, ttl=MENTION_EVENT_TTL_S) or _read_disk(
         key, allow_stale=False, ttl=MENTION_EVENT_TTL_S
     )
@@ -326,6 +356,7 @@ def _events_for_series(series: str) -> tuple[list[dict[str, str]], bool]:
     data = _get_json(
         "/events",
         {"series_ticker": series, "status": "open", "limit": "20"},
+        host=mention_events_host(),
     )
     games: list[dict[str, str]] = []
     for ev in data.get("events") or []:
@@ -411,8 +442,8 @@ def pinned_mention(event_id: str) -> dict[str, str]:
 
     name = validate_game_id(event_id)
     cached = _read_mem(
-        MENTIONS_KEY, allow_stale=True, ttl=MENTION_EVENT_TTL_S
-    ) or _read_disk(MENTIONS_KEY, allow_stale=True, ttl=MENTION_EVENT_TTL_S)
+        mentions_key(), allow_stale=True, ttl=MENTION_EVENT_TTL_S
+    ) or _read_disk(mentions_key(), allow_stale=True, ttl=MENTION_EVENT_TTL_S)
     for game in cached or []:
         if str(game.get("id") or "").lower() == name:
             return dict(game)
@@ -448,8 +479,8 @@ def list_mentions(
     series_rows = _mention_series()
     cached = True
     games = _read_mem(
-        MENTIONS_KEY, allow_stale=False, ttl=MENTION_EVENT_TTL_S
-    ) or _read_disk(MENTIONS_KEY, allow_stale=False, ttl=MENTION_EVENT_TTL_S)
+        mentions_key(), allow_stale=False, ttl=MENTION_EVENT_TTL_S
+    ) or _read_disk(mentions_key(), allow_stale=False, ttl=MENTION_EVENT_TTL_S)
     scanned = 0
     aborted = False
     if games is None:
@@ -458,7 +489,7 @@ def list_mentions(
             games, aborted, scanned = _fetch_mentions(series_rows, progress=progress)
             if games or not aborted:
                 _write_cache(
-                    MENTIONS_KEY,
+                    mentions_key(),
                     games,
                     complete=not aborted,
                     scanned=scanned,
@@ -466,8 +497,8 @@ def list_mentions(
                 )
         except SportsError:
             games = _read_mem(
-                MENTIONS_KEY, allow_stale=True, ttl=MENTION_EVENT_TTL_S
-            ) or _read_disk(MENTIONS_KEY, allow_stale=True, ttl=MENTION_EVENT_TTL_S)
+                mentions_key(), allow_stale=True, ttl=MENTION_EVENT_TTL_S
+            ) or _read_disk(mentions_key(), allow_stale=True, ttl=MENTION_EVENT_TTL_S)
             aborted = True
             if games is None:
                 raise

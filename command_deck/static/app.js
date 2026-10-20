@@ -42,6 +42,7 @@ let brutePrice = 97;
 let MODE = "sports";
 let LIVE_OK = false;
 let LIVE_ONLY = false;
+let KALSHI_ENV = "prod";
 let pinnedEvent = "";
 let liveMode = false;
 let wordPrefix = "";
@@ -214,28 +215,33 @@ function applyPhone() {
   }
 }
 
-function applyMode(mode, live, liveOnly) {
+function applyMode(mode, live, liveOnly, kalshiEnv) {
   MODE = mode === "word" ? "word" : "sports";
+  KALSHI_ENV = kalshiEnv === "demo" ? "demo" : "prod";
   LIVE_OK = Boolean(live);
   LIVE_ONLY = Boolean(liveOnly) && LIVE_OK && MODE === "word";
   document.body.classList.toggle("mode-word", MODE === "word");
   document.documentElement.classList.toggle("mode-word", MODE === "word");
   document.body.classList.toggle("live-only", LIVE_ONLY);
   const liveBadge = document.getElementById("liveBadge");
-  if (liveBadge) liveBadge.hidden = !LIVE_ONLY;
+  if (liveBadge) {
+    liveBadge.hidden = MODE !== "word";
+    liveBadge.textContent = KALSHI_ENV.toUpperCase() + " · " + (LIVE_ONLY ? "LIVE" : "DRY");
+    liveBadge.classList.toggle("dry", MODE === "word" && !LIVE_ONLY);
+  }
   for (const el of document.querySelectorAll(".word-only")) el.hidden = MODE !== "word";
   for (const el of document.querySelectorAll(".sports-only")) el.hidden = MODE === "word";
-  if (demoBtn) demoBtn.hidden = MODE !== "word" || LIVE_ONLY;
+  if (demoBtn) demoBtn.hidden = true;
   const startBtn = document.getElementById("startBtn");
   if (MODE === "word") {
     venues.kalshi = true;
     venues.polymarket = false;
     filterEl.placeholder = "filter mentions — try wfc";
-    startBtn.textContent = LIVE_ONLY ? "START" : "LIVE";
-    startBtn.disabled = !LIVE_OK;
+    startBtn.textContent = "START";
+    startBtn.disabled = false;
     startBtn.title = LIVE_ONLY
-      ? "LIVE orders"
-      : (LIVE_OK ? "live trading" : "launch command-deck --live to enable live orders");
+      ? (KALSHI_ENV.toUpperCase() + " LIVE orders")
+      : (KALSHI_ENV.toUpperCase() + " dry-run");
   } else {
     venues.kalshi = true;
     venues.polymarket = true;
@@ -692,12 +698,8 @@ function startPhonePad(live) {
 document.getElementById("startBtn").addEventListener("click", async () => {
   try {
     if (MODE === "word") {
-      if (!LIVE_OK) {
-        termLog("! LIVE is disabled; relaunch with command-deck --live");
-        return;
-      }
-      if (isPhone()) startPhonePad(true);
-      else await startWord(true);
+      if (isPhone()) startPhonePad(LIVE_ONLY);
+      else await startWord(LIVE_ONLY);
     } else {
       await startSports();
     }
@@ -792,11 +794,11 @@ async function boot() {
   try {
     const res = await fetch("/api/meta");
     const data = await res.json();
-    applyMode(data.mode || "sports", data.live, data.live_only);
+    applyMode(data.mode || "sports", data.live, data.live_only, data.kalshi_env);
     applyTradeDefaults(data);
     applyEventPin(data.event);
   } catch {
-    applyMode("sports", false, false);
+    applyMode("sports", false, false, "prod");
   }
   renderLeagues();
   renderVenues();
@@ -807,15 +809,10 @@ async function boot() {
   if (MODE === "word") setLiveMode(LIVE_ONLY);
   termLog(
     MODE === "word"
-      ? (LIVE_ONLY
-        ? (pinnedEvent
-          ? ("LIVE · pinned " + pinnedEvent + " — tap START")
-          : "LIVE — pick a mention, tap START, SUBMIT YES is a real order")
-        : (pinnedEvent
-          ? ("pinned " + pinnedEvent + " — tap DEMO")
-          : (LIVE_OK
-            ? "pick a mention, tap letters/words, SUBMIT YES. DEMO default; LIVE is live."
-            : "pick a mention, tap letters/words, SUBMIT YES (demo). Live needs command-deck --live")))
+      ? (KALSHI_ENV.toUpperCase() + (LIVE_ONLY ? " LIVE" : " DRY")
+        + (pinnedEvent ? (" · pinned " + pinnedEvent) : "")
+        + " — tap START"
+        + (LIVE_ONLY ? "; SUBMIT YES is a real order" : "; SUBMIT YES is a dry-run"))
       : "filter, pick a game, then CACHE / LIST / START GAME"
   );
 }

@@ -62,6 +62,10 @@ h2 {
   font-weight: 800;
   letter-spacing: 0.08em;
 }
+.live-badge.dry {
+  background: color-mix(in srgb, var(--accent) 22%, var(--btn));
+  color: #d7ffe8;
+}
 body.live-only #startBtn {
   background: color-mix(in srgb, var(--warn) 32%, var(--btn));
   outline: 2px solid var(--warn);

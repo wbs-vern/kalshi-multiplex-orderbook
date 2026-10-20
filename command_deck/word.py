@@ -44,9 +44,13 @@ def word_argv(
     count_no: int = 1,
     slippage_yes: int = 60,
     slippage_no: int = 60,
+    kalshi_env: str | None = None,
 ) -> list[str]:
+    from command_deck.mode import kalshi_env_default
+
     name = validate_game_id(market)
-    args = [name, "--prod"]
+    env = str(kalshi_env or kalshi_env_default() or "prod").strip().lower()
+    args = [name, "--demo" if env == "demo" else "--prod"]
     if live:
         args.append("--live")
     args.extend(
