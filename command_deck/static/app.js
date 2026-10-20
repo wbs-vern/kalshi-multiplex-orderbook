@@ -803,9 +803,9 @@ const submitRow = document.getElementById("submitRow");
 const submitYes = document.getElementById("submitYes");
 const orderStatus = document.getElementById("orderStatus");
 
-function setOrderStatus(text) {
+function setOrderStatus(text, log) {
   if (orderStatus) orderStatus.textContent = text;
-  termLog(text);
+  if (log !== false) termLog(text);
 }
 
 function stopQuotePoll() {
@@ -861,6 +861,8 @@ async function refreshQuote() {
   }
 }
 
+let pruneFails = 0;
+
 async function refreshPad() {
   if (!selected) return;
   try {
@@ -870,10 +872,17 @@ async function refreshPad() {
     );
     const data = await res.json();
     if (!res.ok) {
-      stopQuotePoll();
-      setOrderStatus("! " + apiDetail(data, "prune failed") + " — polling stopped");
+      pruneFails += 1;
+      const detail = apiDetail(data, "prune failed");
+      if (/0 active|no active|no markets/i.test(detail)) {
+        stopQuotePoll();
+        setOrderStatus(detail);
+        return;
+      }
+      setOrderStatus("! " + detail + " — retrying", pruneFails === 1);
       return;
     }
+    pruneFails = 0;
     if (data.empty) {
       stopQuotePoll();
       applyWordsPayload(data, false);
@@ -882,8 +891,8 @@ async function refreshPad() {
     }
     applyWordsPayload(data, true);
   } catch (err) {
-    stopQuotePoll();
-    setOrderStatus("! " + String(err) + " — polling stopped");
+    pruneFails += 1;
+    setOrderStatus("! " + String(err) + " — retrying", pruneFails === 1);
     return;
   }
   if (pendingWord) await refreshQuote();
@@ -891,6 +900,7 @@ async function refreshPad() {
 
 function startQuotePoll() {
   if (quoteTimer) return;
+  pruneFails = 0;
   refreshPad();
   quoteTimer = setInterval(refreshPad, 500);
 }
