@@ -417,6 +417,17 @@ class TestWordBuyApi(unittest.TestCase):
         self.assertEqual(live.status_code, 400)
         self.assertIn("LIVE requires", live.json()["detail"])
 
+    def test_open_reuses_same_event_until_force(self) -> None:
+        from command_deck.mention import WordSession
+
+        session = WordSession()
+        session.event_id = "kxworldnewsmention-26oct19"
+        session.rows = [{"word": "A", "ticker": "T-A"}]
+        with mock.patch.object(session, "stop") as stop:
+            out = session.open("kxworldnewsmention-26oct19")
+            stop.assert_not_called()
+            self.assertEqual(out[0]["ticker"], "T-A")
+
     def test_pty_and_pad_sessions_are_distinct(self) -> None:
         from command_deck.app import TERM, WORDS
 

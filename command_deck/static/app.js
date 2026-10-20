@@ -467,6 +467,11 @@ const refreshMentionsBtn = document.getElementById("refreshMentionsBtn");
 if (refreshMentionsBtn) {
   refreshMentionsBtn.addEventListener("click", async () => {
     if (MODE !== "word") return;
+    if (document.body.classList.contains("words-open") && selected) {
+      termLog("refreshing orderbook " + selected.id);
+      await loadWords(selected, true);
+      return;
+    }
     termLog("refreshing mention catalog…");
     await loadGames(true);
   });
@@ -668,7 +673,7 @@ function startPhonePad(live) {
   const game = requireGame();
   if (!game) return;
   setLiveMode(Boolean(live) && LIVE_OK);
-  loadWords(game);
+  loadWords(game, true);
 }
 
 document.getElementById("startBtn").addEventListener("click", async () => {
@@ -803,9 +808,9 @@ const submitRow = document.getElementById("submitRow");
 const submitYes = document.getElementById("submitYes");
 const orderStatus = document.getElementById("orderStatus");
 
-function setOrderStatus(text) {
+function setOrderStatus(text, log) {
   if (orderStatus) orderStatus.textContent = text;
-  termLog(text);
+  if (log !== false) termLog(text);
 }
 
 function stopQuotePoll() {
@@ -861,6 +866,8 @@ async function refreshQuote() {
   }
 }
 
+let pruneFails = 0;
+
 async function refreshPad() {
   if (!selected) return;
   try {
@@ -870,10 +877,17 @@ async function refreshPad() {
     );
     const data = await res.json();
     if (!res.ok) {
-      stopQuotePoll();
-      setOrderStatus("! " + apiDetail(data, "prune failed") + " — polling stopped");
+      pruneFails += 1;
+      const detail = apiDetail(data, "prune failed");
+      if (/0 active|no active|no markets/i.test(detail)) {
+        stopQuotePoll();
+        setOrderStatus(detail);
+        return;
+      }
+      setOrderStatus("! " + detail + " — retrying", pruneFails === 1);
       return;
     }
+    pruneFails = 0;
     if (data.empty) {
       stopQuotePoll();
       applyWordsPayload(data, false);
@@ -882,8 +896,8 @@ async function refreshPad() {
     }
     applyWordsPayload(data, true);
   } catch (err) {
-    stopQuotePoll();
-    setOrderStatus("! " + String(err) + " — polling stopped");
+    pruneFails += 1;
+    setOrderStatus("! " + String(err) + " — retrying", pruneFails === 1);
     return;
   }
   if (pendingWord) await refreshQuote();
@@ -891,6 +905,7 @@ async function refreshPad() {
 
 function startQuotePoll() {
   if (quoteTimer) return;
+  pruneFails = 0;
   refreshPad();
   quoteTimer = setInterval(refreshPad, 500);
 }
@@ -1041,20 +1056,32 @@ function renderWordPad() {
   }
 }
 
-async function loadWords(game) {
+async function loadWords(game, refreshBooks) {
   if (!game) return;
+  const keepPad = Boolean(refreshBooks) && document.body.classList.contains("words-open");
   showWordPad();
-  wordPrefix = "";
-  pendingWord = null;
-  wordRows = [];
-  heardByTicker = {};
-  disqualifyMode = false;
-  if (disqualifyBtn) disqualifyBtn.classList.remove("on");
-  disarmSweep();
-  renderWordPad();
-  setOrderStatus("loading words for " + game.id + " …");
+  stopQuotePoll();
+  lastBidPaint = 0;
+  if (!keepPad) {
+    wordPrefix = "";
+    pendingWord = null;
+    wordRows = [];
+    heardByTicker = {};
+    disqualifyMode = false;
+    if (disqualifyBtn) disqualifyBtn.classList.remove("on");
+    disarmSweep();
+    renderWordPad();
+  }
+  setOrderStatus(
+    refreshBooks
+      ? ("refreshing orderbook " + game.id + " …")
+      : ("loading words for " + game.id + " …")
+  );
   try {
-    const res = await fetch("/api/mentions/" + encodeURIComponent(game.id) + "/words");
+    const res = await fetch(
+      "/api/mentions/" + encodeURIComponent(game.id) + "/words"
+      + (refreshBooks ? "?refresh=1" : "")
+    );
     const data = await res.json();
     if (!res.ok) throw new Error(apiDetail(data, "words failed"));
     if (data.empty) {
@@ -1084,10 +1111,13 @@ async function disqualifyWord(row) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "disqualify failed");
+    disqualifyMode = false;
+    pendingWord = null;
     applyWordsPayload(data, false);
+    renderWordPad();
     setOrderStatus(
       "disqualified " + (data.word || row.word)
-      + " · no YES/NO · " + ((data.words || wordRows).length) + " left"
+      + " · " + ((data.words || wordRows).length) + " left · tap YES"
     );
   } catch (err) {
     setOrderStatus("! " + String(err));
