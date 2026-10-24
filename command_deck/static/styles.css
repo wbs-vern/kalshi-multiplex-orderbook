@@ -309,6 +309,15 @@ body:not(.include-letters) #letterClear {
 .words button.wide {
   grid-column: 1 / -1;
 }
+.words button.gone,
+.words button:disabled {
+  background: #161c28;
+  color: #6a768c;
+  outline: 1px dashed #3a4558;
+  opacity: 0.62;
+  pointer-events: none;
+  cursor: default;
+}
 #submitRow {
   flex: 0 0 auto;
   width: 100%;
