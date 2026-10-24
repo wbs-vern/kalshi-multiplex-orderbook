@@ -997,6 +997,13 @@ function rowLabel(row) {
   return text;
 }
 
+function rowWide(row) {
+  const word = String(row && row.word || "").trim();
+  if (!word) return false;
+  if (word.includes("/")) return true;
+  return word.split(/\s+/).length >= 3;
+}
+
 function nextLetterButtons(rows) {
   const seen = new Set();
   const letters = [];
@@ -1055,7 +1062,9 @@ function renderWordPad() {
     for (const row of rows) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
+      btn.className = "league"
+        + (rowWide(row) ? " wide" : "")
+        + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
         if (sweepArmed) {
