@@ -988,13 +988,27 @@ function rowAsk(row) {
   return Number.isFinite(ask) ? String(Math.round(ask)) : "";
 }
 
+function padDisplayWord(word) {
+  let text = String(word || "").trim();
+  if (/event does not qualify/i.test(text)) return "DNQ";
+  text = text.replace(/\s*\(\s*(\d+)\s*\+\s*times?\s*\)\s*$/i, "($1+)");
+  text = text.replace(/\s*\/\s*/g, "/");
+  if (/^AI\/Artificial Intelligence$/i.test(text)) return "AI/art";
+  text = text.replace(/Artificial Intelligence/gi, "Art Int");
+  return text;
+}
+
 function rowLabel(row) {
   const need = rowNeed(row);
   const ask = rowAsk(row);
-  let text = row.word;
-  if (need >= 2) text += "  " + rowHeard(row) + "/" + need;
+  let text = padDisplayWord(row.word);
+  if (need >= 2) text += rowHeard(row) + "/" + need;
   if (ask) text += "  " + ask;
   return text;
+}
+
+function rowWide(row) {
+  return padDisplayWord(row && row.word).length >= 24;
 }
 
 function nextLetterButtons(rows) {
@@ -1055,7 +1069,9 @@ function renderWordPad() {
     for (const row of rows) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "league" + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
+      btn.className = "league"
+        + (rowWide(row) ? " wide" : "")
+        + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
         if (sweepArmed) {
