@@ -1095,6 +1095,7 @@ async function loadWords(game, refreshBooks) {
     pendingWord = null;
     wordRows = [];
     heardByTicker = {};
+    wordSort = "alpha";
     disqualifyMode = false;
     if (disqualifyBtn) disqualifyBtn.classList.remove("on");
     disarmSweep();
