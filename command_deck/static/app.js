@@ -991,7 +991,11 @@ function rowAsk(row) {
 function padDisplayWord(word) {
   let text = String(word || "").trim();
   if (/event does not qualify/i.test(text)) return "DNQ";
-  return text.replace(/\(\s*(\d+)\s*\+\s*times?\s*\)\s*$/i, "($1+)");
+  text = text.replace(/\(\s*(\d+)\s*\+\s*times?\s*\)\s*$/i, "($1+)");
+  text = text.replace(/\s*\/\s*/g, "/");
+  if (/^AI\/Artificial Intelligence$/i.test(text)) return "/AI/Art Int";
+  text = text.replace(/Artificial Intelligence/gi, "Art Int");
+  return text;
 }
 
 function rowLabel(row) {
@@ -1002,10 +1006,7 @@ function rowLabel(row) {
 }
 
 function rowWide(row) {
-  const word = padDisplayWord(row && row.word);
-  if (!word) return false;
-  if (word.includes("/")) return true;
-  return word.split(/\s+/).length >= 3;
+  return padDisplayWord(row && row.word).length >= 24;
 }
 
 function nextLetterButtons(rows) {
