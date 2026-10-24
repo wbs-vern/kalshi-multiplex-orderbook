@@ -837,13 +837,16 @@ function stopQuotePoll() {
   quoteTimer = 0;
 }
 
+function rowGone(row) {
+  return Boolean(row && row.gone);
+}
+
 function applyWordsPayload(data, noteDropped) {
   const rows = data && data.words ? data.words : [];
   const prevCount = wordRows.length;
   wordRows = rows;
-  const keep = new Set(rows.map((row) => String(row.ticker || "").toUpperCase()));
   let lost = false;
-  if (pendingWord && !keep.has(String(pendingWord.ticker || "").toUpperCase())) {
+  if (pendingWord && rowGone(rows.find((row) => String(row.ticker || "").toUpperCase() === String(pendingWord.ticker || "").toUpperCase()) || pendingWord)) {
     pendingWord = null;
     lost = true;
   }
@@ -861,7 +864,7 @@ function applyWordsPayload(data, noteDropped) {
       if (row.reason === "no_1") return name + " NO YES=" + (cents ?? 1) + "c";
       return name + " YES=" + (cents ?? 99) + "c";
     });
-    setOrderStatus("dropped " + bits.join(", ") + " · " + rows.length + " left");
+    setOrderStatus("done " + bits.join(", ") + " — grayed, still on pad");
   }
 }
 
@@ -961,16 +964,18 @@ function filteredRows() {
   const rows = needle
     ? wordRows.filter((row) => row.word.toLowerCase().startsWith(needle))
     : wordRows.slice();
+  const alpha = (a, b) => String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" });
   if (wordSort === "yes") {
-    rows.sort((a, b) => {
+    const live = rows.filter((row) => !rowGone(row)).sort((a, b) => {
       const left = Number.isFinite(Number(a.yes_ask)) ? Number(a.yes_ask) : -1;
       const right = Number.isFinite(Number(b.yes_ask)) ? Number(b.yes_ask) : -1;
       if (right !== left) return right - left;
-      return String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" });
+      return alpha(a, b);
     });
-  } else {
-    rows.sort((a, b) => String(a.word || "").localeCompare(String(b.word || ""), undefined, { sensitivity: "base" }));
+    let i = 0;
+    return rows.map((row) => (rowGone(row) ? row : live[i++]));
   }
+  rows.sort(alpha);
   return rows;
 }
 
@@ -1016,6 +1021,7 @@ function nextLetterButtons(rows) {
   const letters = [];
   const n = wordPrefix.length;
   for (const row of rows) {
+    if (rowGone(row)) continue;
     const word = row.word || "";
     if (word.length <= n) continue;
     const ch = word[n].toUpperCase();
@@ -1069,11 +1075,15 @@ function renderWordPad() {
     for (const row of rows) {
       const btn = document.createElement("button");
       btn.type = "button";
+      const gone = rowGone(row);
       btn.className = "league"
         + (rowWide(row) ? " wide" : "")
+        + (gone ? " gone" : "")
         + (pendingWord && pendingWord.ticker === row.ticker ? " on" : "");
+      btn.disabled = gone;
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
+        if (gone) return;
         if (sweepArmed) {
           disarmSweep();
           setOrderStatus("SWEEP NOS cancelled");
@@ -1340,7 +1350,9 @@ if (submitYes) {
       const bought = pendingWord;
       if (Array.isArray(data.words)) applyWordsPayload(data, false);
       else if (bought) {
-        wordRows = wordRows.filter((row) => row.ticker !== bought.ticker);
+        wordRows = wordRows.map((row) => (
+          row.ticker === bought.ticker ? { ...row, gone: true, reason: "heard" } : row
+        ));
         pendingWord = null;
         renderWordPad();
       }

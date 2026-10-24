@@ -237,9 +237,12 @@ class TestWordBuyApi(unittest.TestCase):
         session.markets = {"T-NATO": {"ticker": "T-NATO"}, "T-TRUMP": {"ticker": "T-TRUMP"}}
         gone = session.drop_ticker("t-nato", "heard")
         self.assertEqual(gone["word"], "NATO")
-        self.assertEqual([row["ticker"] for row in session.rows], ["T-TRUMP"])
-        self.assertNotIn("T-NATO", session.markets)
+        self.assertTrue(gone["gone"])
+        self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO", "T-TRUMP"])
+        self.assertTrue(session.rows[0]["gone"])
+        self.assertIn("T-NATO", session.markets)
         self.assertIn("T-NATO", session.heard_tickers)
+        self.assertIsNone(session.drop_ticker("t-nato", "heard"))
 
     def test_disqualify_drops_without_order(self) -> None:
         from command_deck.mention import WordSession, disqualify
@@ -252,7 +255,9 @@ class TestWordBuyApi(unittest.TestCase):
             body = disqualify("kxworldnewsmention-26oct14", "t-nato")
         self.assertTrue(body["removed"])
         self.assertEqual(body["reason"], "disqualify")
-        self.assertEqual(session.rows, [])
+        self.assertEqual(len(session.rows), 1)
+        self.assertTrue(session.rows[0]["gone"])
+        self.assertEqual(session.rows[0]["reason"], "disqualify")
         self.assertIn("T-NATO", session.disqualified_tickers)
         self.assertNotIn("T-NATO", session.heard_tickers)
 
@@ -282,7 +287,8 @@ class TestWordBuyApi(unittest.TestCase):
             dropped = session.prune_finished_yes(99)
         self.assertEqual([row["ticker"] for row in dropped], ["T-AI"])
         self.assertEqual(dropped[0]["reason"], "yes_99")
-        self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO"])
+        self.assertEqual([row["ticker"] for row in session.rows], ["T-AI", "T-NATO"])
+        self.assertTrue(session.rows[0]["gone"])
 
     def test_remaining_rows_include_yes_ask(self) -> None:
         from command_deck.mention import WordSession
@@ -325,7 +331,8 @@ class TestWordBuyApi(unittest.TestCase):
             dropped = session.prune_finished()
         self.assertEqual([row["ticker"] for row in dropped], ["T-AI"])
         self.assertEqual(dropped[0]["reason"], "yes_99")
-        self.assertEqual(session.rows, [])
+        self.assertEqual(len(session.rows), 1)
+        self.assertTrue(session.rows[0]["gone"])
 
     def test_prune_drops_no_at_yes_1(self) -> None:
         from command_deck.mention import WordSession
@@ -353,7 +360,8 @@ class TestWordBuyApi(unittest.TestCase):
             dropped = session.prune_finished()
         self.assertEqual([row["ticker"] for row in dropped], ["T-AI"])
         self.assertEqual(dropped[0]["reason"], "no_1")
-        self.assertEqual([row["ticker"] for row in session.rows], ["T-NATO"])
+        self.assertEqual([row["ticker"] for row in session.rows], ["T-AI", "T-NATO"])
+        self.assertTrue(session.rows[0]["gone"])
 
     def test_end_preview_skips_heard_and_disqualified(self) -> None:
         from command_deck.mention import WordSession
@@ -420,7 +428,9 @@ class TestWordBuyApi(unittest.TestCase):
         self.assertEqual(placed[0]["side"], "no")
         self.assertEqual(placed[0]["count_override"], 3)
         self.assertFalse(placed[0]["args"].brute_force)
-        self.assertEqual(session.rows, [])
+        self.assertEqual(len(session.rows), 1)
+        self.assertTrue(session.rows[0]["gone"])
+        self.assertEqual(session.rows[0]["reason"], "end_no")
 
     def test_sweep_requires_confirm_and_prod_for_live(self) -> None:
         try:

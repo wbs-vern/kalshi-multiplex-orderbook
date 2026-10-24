@@ -212,16 +212,25 @@ class WordSession:
             rows.append({"word": word, "ticker": ticker, "need": int(need)})
             by_ticker[key] = market
         rows.sort(key=lambda row: row["word"].lower())
-        skip = keep_heard | keep_finished | keep_disqualified
-        if skip:
-            rows = [row for row in rows if str(row.get("ticker") or "").upper() not in skip]
-            for key in list(by_ticker):
-                if key in skip:
-                    by_ticker.pop(key, None)
+        for row in rows:
+            key = str(row.get("ticker") or "").upper()
+            if key in keep_disqualified:
+                row["gone"] = True
+                row["reason"] = "disqualify"
+            elif key in keep_heard:
+                row["gone"] = True
+                row["reason"] = "heard"
+            elif key in keep_finished:
+                row["gone"] = True
+                row["reason"] = "finished"
 
         ws_error = ""
         ws_ready = 0
-        tickers = [row["ticker"].upper() for row in rows]
+        tickers = [
+            row["ticker"].upper()
+            for row in rows
+            if not row.get("gone")
+        ]
         manager = None
         args._orderbook_manager = None
         args._ws_market_tickers = tickers
@@ -283,16 +292,19 @@ class WordSession:
             return None
         with self.lock:
             row = next((item for item in self.rows if str(item.get("ticker") or "").upper() == key), None)
-            self.rows = [item for item in self.rows if str(item.get("ticker") or "").upper() != key]
-            self.markets.pop(key, None)
-            self.last_quotes.pop(key, None)
+            if row is None:
+                return None
+            if row.get("gone"):
+                return None
+            row["gone"] = True
+            row["reason"] = str(reason or "finished")
             if reason == "heard":
                 self.heard_tickers.add(key)
             elif reason == "disqualify":
                 self.disqualified_tickers.add(key)
             else:
                 self.finished_tickers.add(key)
-            return dict(row) if row else None
+            return dict(row)
 
     @staticmethod
     def _cents(raw: object) -> int | None:
@@ -306,14 +318,27 @@ class WordSession:
         with self.lock:
             quotes = dict(self.last_quotes)
             rows = [dict(row) for row in self.rows]
+            heard = set(self.heard_tickers)
+            finished = set(self.finished_tickers)
+            disqualified = set(self.disqualified_tickers)
         for row in rows:
-            quote = quotes.get(str(row.get("ticker") or "").upper()) or {}
+            key = str(row.get("ticker") or "").upper()
+            quote = quotes.get(key) or {}
             bid = self._cents(quote.get("yes_bid_cents"))
             ask = self._cents(quote.get("yes_ask_cents"))
             if bid is not None:
                 row["yes_bid"] = bid
             if ask is not None:
                 row["yes_ask"] = ask
+            if key in disqualified:
+                row["gone"] = True
+                row["reason"] = str(row.get("reason") or "disqualify")
+            elif key in heard:
+                row["gone"] = True
+                row["reason"] = str(row.get("reason") or "heard")
+            elif key in finished:
+                row["gone"] = True
+                row["reason"] = str(row.get("reason") or "finished")
         return rows
 
     def end_preview(self) -> dict[str, Any]:
@@ -494,6 +519,7 @@ class WordSession:
         with self.lock:
             args = self.args
             markets = list(self.markets.items())
+            skip = self.heard_tickers | self.finished_tickers | self.disqualified_tickers
         if args is None:
             return []
         from kalshi_broadcast_word_trader import (
@@ -504,6 +530,8 @@ class WordSession:
         dropped: list[dict[str, object]] = []
         quotes: dict[str, dict] = {}
         for key, market in markets:
+            if key in skip:
+                continue
             try:
                 quote = latest_quote_for_market(args, market)
             except Exception:
@@ -584,10 +612,15 @@ class WordSession:
         count = max(1, min(1000, int(count_yes)))
         slip = max(0, min(99, int(slippage_yes)))
         with self.lock:
-            market = self.markets.get(str(ticker or "").strip().upper())
+            key = str(ticker or "").strip().upper()
+            market = self.markets.get(key)
             args = self.args
+            row = next((item for item in self.rows if str(item.get("ticker") or "").upper() == key), None)
+            gone = bool(row and row.get("gone"))
         if market is None or args is None:
             raise SportsError("pick a mention market first")
+        if gone:
+            raise SportsError("word is already done")
         args.live = bool(live)
         args.brute_force = bool(brute_force) or brute_price is not None
         args.brute_price = int(brute_price) if brute_price is not None else None
