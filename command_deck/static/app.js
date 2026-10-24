@@ -993,7 +993,7 @@ function padDisplayWord(word) {
   if (/event does not qualify/i.test(text)) return "DNQ";
   text = text.replace(/\(\s*(\d+)\s*\+\s*times?\s*\)\s*$/i, "($1+)");
   text = text.replace(/\s*\/\s*/g, "/");
-  if (/^AI\/Artificial Intelligence$/i.test(text)) return "/AI/Art Int";
+  if (/^AI\/Artificial Intelligence$/i.test(text)) return "AI/art";
   text = text.replace(/Artificial Intelligence/gi, "Art Int");
   return text;
 }
