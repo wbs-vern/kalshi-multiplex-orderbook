@@ -271,6 +271,7 @@ body.term-full .term {
 .word-only[hidden], .sports-only[hidden] { display: none !important; }
 
 .word-pad {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
@@ -319,13 +320,36 @@ body:not(.include-letters) #letterClear {
   cursor: default;
 }
 #submitRow {
-  flex: 0 0 auto;
-  width: 100%;
+  display: none !important;
 }
-#submitYes {
-  flex: 1;
-  min-height: 3.1rem;
+.yes-confirm {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.75rem;
+  background: color-mix(in srgb, var(--bg) 86%, #000);
+}
+.yes-confirm[hidden] {
+  display: none !important;
+}
+#yesConfirmSend {
+  flex: 3 1 auto;
+  min-height: 7.2rem;
   width: 100%;
+  font-size: 1.45rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--accent) 30%, var(--btn));
+}
+#yesConfirmCancel {
+  flex: 1 1 auto;
+  min-height: 4.4rem;
+  width: 100%;
+  font-size: 1.2rem;
+  font-weight: 700;
 }
 .letter {
   min-width: 2.8rem;

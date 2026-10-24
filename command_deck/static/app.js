@@ -824,6 +824,9 @@ const wordList = document.getElementById("wordList");
 const wordPrefixEl = document.getElementById("wordPrefix");
 const submitRow = document.getElementById("submitRow");
 const submitYes = document.getElementById("submitYes");
+const yesConfirm = document.getElementById("yesConfirm");
+const yesConfirmSend = document.getElementById("yesConfirmSend");
+const yesConfirmCancel = document.getElementById("yesConfirmCancel");
 const orderStatus = document.getElementById("orderStatus");
 
 function setOrderStatus(text, log) {
@@ -848,6 +851,7 @@ function applyWordsPayload(data, noteDropped) {
   let lost = false;
   if (pendingWord && rowGone(rows.find((row) => String(row.ticker || "").toUpperCase() === String(pendingWord.ticker || "").toUpperCase()) || pendingWord)) {
     pendingWord = null;
+    closeYesConfirm();
     lost = true;
   }
   const dropped = (data && data.dropped) || [];
@@ -932,10 +936,22 @@ function startQuotePoll() {
   quoteTimer = setInterval(refreshPad, 500);
 }
 
+function closeYesConfirm() {
+  if (yesConfirm) yesConfirm.hidden = true;
+}
+
+function openYesConfirm(row) {
+  pendingWord = row;
+  if (yesConfirmSend) yesConfirmSend.textContent = "send " + padDisplayWord(row.word) + " yes";
+  if (yesConfirm) yesConfirm.hidden = false;
+  renderWordPad();
+}
+
 function closeWordPad() {
   stopQuotePoll();
   document.body.classList.remove("words-open");
   if (wordPad) wordPad.hidden = true;
+  closeYesConfirm();
   wordPrefix = "";
   wordRows = [];
   pendingWord = null;
@@ -1092,21 +1108,14 @@ function renderWordPad() {
           disqualifyWord(row);
           return;
         }
-        pendingWord = row;
-        renderWordPad();
+        openYesConfirm(row);
       });
       wordList.appendChild(btn);
     }
   }
-  if (submitRow) submitRow.hidden = disqualifyMode || !pendingWord;
-  if (submitYes && pendingWord) {
-    const need = rowNeed(pendingWord);
-    const heard = rowHeard(pendingWord);
-    if (need >= 2 && heard < need) {
-      submitYes.textContent = "YES · " + heard + "/" + need;
-    } else {
-      submitYes.textContent = liveMode ? ("SUBMIT YES · " + pendingWord.word) : ("DEMO YES · " + pendingWord.word);
-    }
+  if (submitRow) submitRow.hidden = true;
+  if (yesConfirmSend && pendingWord && yesConfirm && !yesConfirm.hidden) {
+    yesConfirmSend.textContent = "send " + padDisplayWord(pendingWord.word) + " yes";
   }
 }
 
@@ -1297,6 +1306,7 @@ if (document.getElementById("letterBack")) {
   document.getElementById("letterBack").addEventListener("click", () => {
     wordPrefix = wordPrefix.slice(0, -1);
     pendingWord = null;
+    closeYesConfirm();
     renderWordPad();
   });
 }
@@ -1304,69 +1314,83 @@ if (document.getElementById("letterClear")) {
   document.getElementById("letterClear").addEventListener("click", () => {
     wordPrefix = "";
     pendingWord = null;
+    closeYesConfirm();
     renderWordPad();
   });
 }
-if (submitYes) {
-  submitYes.addEventListener("click", async () => {
-    if (!selected || !pendingWord) return;
-    const need = rowNeed(pendingWord);
-    const heard = rowHeard(pendingWord) + 1;
-    heardByTicker[pendingWord.ticker] = heard;
-    renderWordPad();
-    if (need >= 2 && heard < need) {
-      setOrderStatus(pendingWord.word + " " + heard + "/" + need + " — tap YES on each mention");
-      return;
+async function sendPendingYes() {
+  if (!selected || !pendingWord || submitting) return;
+  const target = pendingWord;
+  const need = rowNeed(target);
+  const heard = rowHeard(target) + 1;
+  heardByTicker[target.ticker] = heard;
+  renderWordPad();
+  if (need >= 2 && heard < need) {
+    closeYesConfirm();
+    pendingWord = null;
+    setOrderStatus(padDisplayWord(target.word) + heard + "/" + need + " — tap again on each mention");
+    return;
+  }
+  if (need >= 2 && heard > need) {
+    closeYesConfirm();
+    pendingWord = null;
+    setOrderStatus(padDisplayWord(target.word) + " already " + need + "/" + need);
+    return;
+  }
+  const opts = wordOptions();
+  if (yesConfirmSend) yesConfirmSend.disabled = true;
+  submitting = true;
+  setOrderStatus(
+    (liveMode ? "LIVE " : "DEMO ") + "BUY YES " + target.word
+    + " x" + opts.count_yes
+    + (opts.brute_force ? (" brute " + (opts.brute_price || brutePrice) + "c") : " slip " + opts.slippage_yes + "c")
+  );
+  try {
+    const res = await fetch("/api/word/buy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        market: selected.id,
+        ticker: target.ticker,
+        live: liveMode,
+        brute_force: opts.brute_force,
+        brute_price: opts.brute_price,
+        count_yes: opts.count_yes,
+        slippage_yes: opts.slippage_yes,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "buy failed");
+    const fill = data.filled_count == null ? "?" : data.filled_count;
+    if (Array.isArray(data.words)) applyWordsPayload(data, false);
+    else {
+      wordRows = wordRows.map((row) => (
+        row.ticker === target.ticker ? { ...row, gone: true, reason: "heard" } : row
+      ));
+      pendingWord = null;
+      renderWordPad();
     }
-    if (need >= 2 && heard > need) {
-      setOrderStatus(pendingWord.word + " already " + need + "/" + need);
-      return;
-    }
-    const opts = wordOptions();
-    submitYes.disabled = true;
-    submitting = true;
+    closeYesConfirm();
+    pendingWord = null;
     setOrderStatus(
-      (liveMode ? "LIVE " : "DEMO ") + "BUY YES " + pendingWord.word
-      + " x" + opts.count_yes
-      + (opts.brute_force ? (" brute " + (opts.brute_price || brutePrice) + "c") : " slip " + opts.slippage_yes + "c")
+      (data.live ? "LIVE " : "DEMO ") + data.status
+      + "\nfilled " + fill + " / " + data.count
+      + (data.book ? ("\n" + data.book) : "")
+      + "\ngrayed " + padDisplayWord(target.word)
     );
-    try {
-      const res = await fetch("/api/word/buy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          market: selected.id,
-          ticker: pendingWord.ticker,
-          live: liveMode,
-          brute_force: opts.brute_force,
-          brute_price: opts.brute_price,
-          count_yes: opts.count_yes,
-          slippage_yes: opts.slippage_yes,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "buy failed");
-      const fill = data.filled_count == null ? "?" : data.filled_count;
-      const bought = pendingWord;
-      if (Array.isArray(data.words)) applyWordsPayload(data, false);
-      else if (bought) {
-        wordRows = wordRows.map((row) => (
-          row.ticker === bought.ticker ? { ...row, gone: true, reason: "heard" } : row
-        ));
-        pendingWord = null;
-        renderWordPad();
-      }
-      setOrderStatus(
-        (data.live ? "LIVE " : "DEMO ") + data.status
-        + "\nfilled " + fill + " / " + data.count
-        + (data.book ? ("\n" + data.book) : "")
-        + (bought ? ("\nremoved " + bought.word) : "")
-      );
-    } catch (err) {
-      setOrderStatus("! " + String(err));
-    } finally {
-      submitting = false;
-      submitYes.disabled = false;
-    }
+  } catch (err) {
+    setOrderStatus("! " + String(err));
+  } finally {
+    submitting = false;
+    if (yesConfirmSend) yesConfirmSend.disabled = false;
+  }
+}
+
+if (yesConfirmSend) yesConfirmSend.addEventListener("click", sendPendingYes);
+if (yesConfirmCancel) {
+  yesConfirmCancel.addEventListener("click", () => {
+    closeYesConfirm();
+    pendingWord = null;
+    renderWordPad();
   });
 }
