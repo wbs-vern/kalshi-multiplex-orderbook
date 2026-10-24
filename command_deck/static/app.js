@@ -988,17 +988,21 @@ function rowAsk(row) {
   return Number.isFinite(ask) ? String(Math.round(ask)) : "";
 }
 
+function padDisplayWord(word) {
+  let text = String(word || "").trim();
+  if (/event does not qualify/i.test(text)) return "DNQ";
+  return text.replace(/\(\s*(\d+)\s*\+\s*times?\s*\)\s*$/i, "($1+)");
+}
+
 function rowLabel(row) {
-  const need = rowNeed(row);
   const ask = rowAsk(row);
-  let text = row.word;
-  if (need >= 2) text += "  " + rowHeard(row) + "/" + need;
+  let text = padDisplayWord(row.word);
   if (ask) text += "  " + ask;
   return text;
 }
 
 function rowWide(row) {
-  const word = String(row && row.word || "").trim();
+  const word = padDisplayWord(row && row.word);
   if (!word) return false;
   if (word.includes("/")) return true;
   return word.split(/\s+/).length >= 3;
