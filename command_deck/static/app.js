@@ -51,7 +51,7 @@ let pendingWord = null;
 let quoteTimer = 0;
 let submitting = false;
 let heardByTicker = {};
-let wordSort = "yes";
+let wordSort = "alpha";
 let bidRefreshMs = 5000;
 let lastBidPaint = 0;
 let includeLetters = false;
@@ -1095,6 +1095,7 @@ async function loadWords(game, refreshBooks) {
     pendingWord = null;
     wordRows = [];
     heardByTicker = {};
+    wordSort = "alpha";
     disqualifyMode = false;
     if (disqualifyBtn) disqualifyBtn.classList.remove("on");
     disarmSweep();
