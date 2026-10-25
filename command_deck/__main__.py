@@ -136,8 +136,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--https",
-        action="store_true",
-        help="Serve TLS (cert/key or a generated self-signed cert)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Serve TLS (default on; cert/key or a generated self-signed cert). --no-https for HTTP",
     )
     parser.add_argument(
         "--ssl-certfile",
@@ -214,10 +215,9 @@ def main() -> None:
 
             ssl_certfile, ssl_keyfile = ensure_self_signed([args.host])
             print("self-signed TLS cert:", ssl_certfile)
-    elif args.login:
-        os.environ["COMMAND_DECK_AUTH"] = "1"
     else:
-        os.environ["COMMAND_DECK_AUTH"] = "0"
+        os.environ["COMMAND_DECK_HTTPS"] = "0"
+        os.environ["COMMAND_DECK_AUTH"] = "1" if args.login else "0"
     if args.clear_auth:
         from command_deck.auth import clear_auth
 

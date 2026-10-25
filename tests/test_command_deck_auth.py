@@ -88,12 +88,32 @@ class TestCommandDeckAuth(unittest.TestCase):
             "sys.argv", ["command-deck", "--word-trader", "--prod"]
         ), mock.patch("uvicorn.run") as run, mock.patch(
             "command_deck.auth.ensure_pin", return_value="TestPin12"
+        ), mock.patch(
+            "command_deck.tls.ensure_self_signed", return_value=("/tmp/deck.crt", "/tmp/deck.key")
         ):
             from command_deck.__main__ import main
 
             main()
             self.assertEqual(os.environ.get("COMMAND_DECK_AUTH"), "1")
+            self.assertEqual(os.environ.get("COMMAND_DECK_HTTPS"), "1")
             run.assert_called_once()
+            kwargs = run.call_args.kwargs
+            self.assertEqual(kwargs.get("ssl_certfile"), "/tmp/deck.crt")
+            self.assertEqual(kwargs.get("ssl_keyfile"), "/tmp/deck.key")
+
+    def test_main_no_https_stays_http(self) -> None:
+        with mock.patch.dict(os.environ, {"COMMAND_DECK_AUTH": "", "COMMAND_DECK_HTTPS": "1"}, clear=False), mock.patch(
+            "sys.argv", ["command-deck", "--word-trader", "--prod", "--no-https"]
+        ), mock.patch("uvicorn.run") as run, mock.patch(
+            "command_deck.auth.ensure_pin", return_value=None
+        ):
+            from command_deck.__main__ import main
+
+            main()
+            self.assertEqual(os.environ.get("COMMAND_DECK_HTTPS"), "0")
+            kwargs = run.call_args.kwargs
+            self.assertNotIn("ssl_certfile", kwargs)
+            self.assertNotIn("ssl_keyfile", kwargs)
 
     def test_tls_san_skips_wildcard_bind(self) -> None:
         san = _san(["0.0.0.0", "127.0.0.1", "example.internal"])
