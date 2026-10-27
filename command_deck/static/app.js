@@ -828,6 +828,7 @@ const yesConfirm = document.getElementById("yesConfirm");
 const yesConfirmSend = document.getElementById("yesConfirmSend");
 const yesConfirmCancel = document.getElementById("yesConfirmCancel");
 const orderStatus = document.getElementById("orderStatus");
+let overlayKind = "";
 
 function setOrderStatus(text, log) {
   if (orderStatus) orderStatus.textContent = text;
@@ -937,12 +938,23 @@ function startQuotePoll() {
 }
 
 function closeYesConfirm() {
+  overlayKind = "";
   if (yesConfirm) yesConfirm.hidden = true;
 }
 
 function openYesConfirm(row) {
+  disarmSweep();
+  overlayKind = "yes";
   pendingWord = row;
   if (yesConfirmSend) yesConfirmSend.textContent = "send " + padDisplayWord(row.word) + " yes";
+  if (yesConfirm) yesConfirm.hidden = false;
+  renderWordPad();
+}
+
+function openSweepConfirm() {
+  pendingWord = null;
+  overlayKind = "sweep";
+  if (yesConfirmSend) yesConfirmSend.textContent = "sweep nos";
   if (yesConfirm) yesConfirm.hidden = false;
   renderWordPad();
 }
@@ -1100,7 +1112,8 @@ function renderWordPad() {
       btn.textContent = rowLabel(row);
       btn.addEventListener("click", () => {
         if (gone) return;
-        if (sweepArmed) {
+        if (overlayKind === "sweep" || sweepArmed) {
+          closeYesConfirm();
           disarmSweep();
           setOrderStatus("SWEEP NOS cancelled");
         }
@@ -1114,8 +1127,9 @@ function renderWordPad() {
     }
   }
   if (submitRow) submitRow.hidden = true;
-  if (yesConfirmSend && pendingWord && yesConfirm && !yesConfirm.hidden) {
-    yesConfirmSend.textContent = "send " + padDisplayWord(pendingWord.word) + " yes";
+  if (yesConfirmSend && yesConfirm && !yesConfirm.hidden) {
+    if (overlayKind === "sweep") yesConfirmSend.textContent = "sweep nos";
+    else if (pendingWord) yesConfirmSend.textContent = "send " + padDisplayWord(pendingWord.word) + " yes";
   }
 }
 
@@ -1209,23 +1223,17 @@ async function armSweepNos() {
   const names = (data.candidates || []).map((row) => row.word).join(", ");
   const skipped = (data.skipped || []).length;
   if (n < 1) {
+    closeYesConfirm();
     disarmSweep();
     setOrderStatus("SWEEP NOS: nothing left (skipped " + skipped + ")");
     return;
   }
   sweepArmed = true;
-  if (sweepNosBtn) {
-    sweepNosBtn.classList.add("on");
-    sweepNosBtn.textContent = "CONFIRM " + n + " NOS";
-  }
-  if (sweepTimer) clearTimeout(sweepTimer);
-  sweepTimer = setTimeout(() => {
-    disarmSweep();
-    setOrderStatus("SWEEP NOS disarmed — tap again to arm");
-  }, 15000);
+  if (sweepNosBtn) sweepNosBtn.classList.add("on");
+  openSweepConfirm();
   const opts = wordOptions();
   setOrderStatus(
-    "SWEEP NOS armed — tap CONFIRM within 15s to BUY NO x" + opts.count_no
+    "SWEEP NOS — sweep nos or cancel · BUY NO x" + opts.count_no
     + (liveMode ? " LIVE" : " DEMO")
     + " on: " + names
     + (skipped ? (" (skipped " + skipped + ")") : "")
@@ -1260,6 +1268,7 @@ async function confirmSweepNos() {
     );
   } finally {
     submitting = false;
+    closeYesConfirm();
     disarmSweep();
   }
 }
@@ -1267,10 +1276,11 @@ async function confirmSweepNos() {
 if (sweepNosBtn) {
   sweepNosBtn.addEventListener("click", async () => {
     if (submitting) return;
+    if (overlayKind === "sweep") return;
     try {
-      if (sweepArmed) await confirmSweepNos();
-      else await armSweepNos();
+      await armSweepNos();
     } catch (err) {
+      closeYesConfirm();
       disarmSweep();
       setOrderStatus("! " + String(err));
     }
@@ -1287,6 +1297,7 @@ if (sortBtn) {
 
 if (disqualifyBtn) {
   disqualifyBtn.addEventListener("click", () => {
+    closeYesConfirm();
     disarmSweep();
     disqualifyMode = !disqualifyMode;
     pendingWord = null;
@@ -1386,11 +1397,17 @@ async function sendPendingYes() {
   }
 }
 
-if (yesConfirmSend) yesConfirmSend.addEventListener("click", sendPendingYes);
+if (yesConfirmSend) {
+  yesConfirmSend.addEventListener("click", () => {
+    if (overlayKind === "sweep") confirmSweepNos();
+    else sendPendingYes();
+  });
+}
 if (yesConfirmCancel) {
   yesConfirmCancel.addEventListener("click", () => {
     closeYesConfirm();
     pendingWord = null;
+    disarmSweep();
     renderWordPad();
   });
 }
