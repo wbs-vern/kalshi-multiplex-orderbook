@@ -15,6 +15,7 @@ DEFAULT_SAVE_ROOT = (
     Path.home() / ".local" / "share" / "kalshi-multiplex-orderbook" / "game-saves"
 )
 _LAST_NAME = "LAST"
+_HISTORY_NAME = "history"
 _RESERVED = {"last", "last.json", _LAST_NAME.lower()}
 
 
@@ -26,6 +27,11 @@ def game_save_dir(env: str, game_code: str, *, root: Path | None = None) -> Path
     env_s = str(env or "prod").lower()
     code = str(game_code or "game").upper()
     return (root or default_save_root()) / f"{env_s}-{code}"
+
+
+def prompt_history_path(env: str, game_code: str, *, root: Path | None = None) -> Path:
+    """Readline history for this env+slug. Same folder as named saves."""
+    return game_save_dir(env, game_code, root=root) / _HISTORY_NAME
 
 
 def sanitize_save_name(name: str) -> str:

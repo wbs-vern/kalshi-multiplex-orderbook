@@ -14,7 +14,7 @@ from kalshi_sports_trader import (
     handle_prompt_line,
     make_headless_state,
 )
-from sports_engine.game_save import import_session, load_save
+from sports_engine.game_save import import_session, load_save, prompt_history_path
 from tests.test_sports_ncaaf import args, fixture
 
 
@@ -200,6 +200,29 @@ class TestNcaafPrompt(unittest.TestCase):
             self.assertEqual(loaded.session.pending_extra_team, "FLA")
             self.assertEqual(loaded.session.sent_markets, sent_before)
             self.assertEqual(loaded.session.state().home_score, state.session.state().home_score)
+            handle_prompt_line(state, "pat")
+            handle_prompt_line(state, "")
+            self.assertEqual(state.session.state().home_score, 7)
+            loaded_in_prompt = handle_prompt_line(state, "load q1")
+            self.assertTrue(any(line.startswith("loaded q1") for line in loaded_in_prompt))
+            self.assertTrue(any("no orders submitted" in line for line in loaded_in_prompt))
+            self.assertEqual(state.session.state().home_score, 6)
+            self.assertEqual(state.session.pending_extra_team, "FLA")
+            self.assertEqual(state.session.sent_markets, sent_before)
+            self.assertIsNone(state.draft)
+            again = handle_prompt_line(state, "load")
+            self.assertTrue(any(line.startswith("loaded q1") for line in again))
+
+    def test_prompt_history_path_is_per_slug(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = prompt_history_path("prod", "nfl-mia-nyj-2026-10-25", root=root)
+            b = prompt_history_path("prod", "NFL-MIA-NYJ-2026-10-25", root=root)
+            c = prompt_history_path("prod", "nfl-buf-lar-2026-10-12", root=root)
+            self.assertEqual(a, b)
+            self.assertNotEqual(a, c)
+            self.assertEqual(a.name, "history")
+            self.assertTrue(str(a).startswith(str(root)))
 
     def test_c_cancels_armed_bundle(self) -> None:
         state = self._state()
