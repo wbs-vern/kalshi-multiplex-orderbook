@@ -86,6 +86,7 @@ from sports_engine.game_save import (
     import_session,
     list_saves,
     load_save,
+    prompt_history_path,
     write_save,
 )
 from sports_engine.term_color import color_order_echo, paint
@@ -3349,6 +3350,58 @@ def _install_prompt_completer(state: BrowserState) -> None:
     readline.parse_and_bind("set show-all-if-ambiguous on")
 
 
+def _install_prompt_history(state: BrowserState) -> None:
+    """Up-arrow history persists per env+slug across --browse runs."""
+    try:
+        import readline
+    except ImportError:
+        return
+    root = getattr(state.args, "save_root", None)
+    path = prompt_history_path(
+        env=str(getattr(state.args, "kalshi_env", "prod") or "prod"),
+        game_code=state.game_code,
+        root=Path(root) if root else None,
+    )
+    state._prompt_history_path = path
+    try:
+        if path.is_file():
+            readline.read_history_file(str(path))
+    except OSError:
+        pass
+    try:
+        readline.set_history_length(1000)
+    except OSError:
+        pass
+
+
+def _drop_quit_from_history() -> None:
+    try:
+        import readline
+    except ImportError:
+        return
+    n = int(readline.get_current_history_length() or 0)
+    if n < 1:
+        return
+    last = str(readline.get_history_item(n) or "").strip().lower()
+    if last in {"q", "quit", "exit"}:
+        readline.remove_history_item(n - 1)
+
+
+def _save_prompt_history(state: BrowserState) -> None:
+    path = getattr(state, "_prompt_history_path", None)
+    if not path:
+        return
+    try:
+        import readline
+    except ImportError:
+        return
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        readline.write_history_file(str(path))
+    except OSError:
+        pass
+
+
 def _sync_draft_intent(state: BrowserState) -> None:
     """If a TD draft is open, re/ru/pat/d updates legs when those tokens change."""
     if state.session is None or state.draft is None:
@@ -5217,6 +5270,7 @@ def run_college_prompt(
         )
         print(f"loaded {saved.get('_name')} · {format_game_stats(state)}")
     _install_prompt_completer(state)
+    _install_prompt_history(state)
     try:
         while True:
             print(format_game_stats(state))
@@ -5230,9 +5284,11 @@ def run_college_prompt(
                 break
             for row in handle_prompt_line(state, line):
                 if row == "quit":
+                    _drop_quit_from_history()
                     return 0
                 print(row)
     finally:
+        _save_prompt_history(state)
         tracker.stop()
         dumped = ORDER_LOG.maybe_dump_idle(force=True)
         if dumped:
