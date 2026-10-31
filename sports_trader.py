@@ -4606,6 +4606,7 @@ NCAAF prompt  (no market list, no /)
   empty Enter   send the armed bundle
   c             cancel armed bundle and last command (not sent)
   save NAME     snapshot score/plays/sent markets (no orders)
+  load NAME     restore a save (no orders; bare load = last)
   q             quit
 """.strip()
 
@@ -4624,6 +4625,7 @@ NFL prompt  (no market list, no /)
   empty Enter   send the armed bundle
   c             cancel armed bundle / pp (not sent)
   save NAME     snapshot score/plays/sent markets (no orders)
+  load NAME     restore a save (no orders; bare load = last)
   q             quit
 """.strip()
 
@@ -4639,6 +4641,7 @@ NHL prompt  (no market list, no /)
   empty Enter   send the armed bundle
   c             cancel armed bundle and last command (not sent)
   save NAME     snapshot score/plays/sent markets (no orders)
+  load NAME     restore a save (no orders; bare load = last)
   q             quit
 """.strip()
 
@@ -5066,6 +5069,28 @@ def handle_prompt_line(state: BrowserState, line: str) -> list[str]:
         except Exception as extra:  # noqa: BLE001
             return [f"save failed: {extra}"]
         return [f"saved {path.stem} → {path}"]
+    if low == "load" or low.startswith("load "):
+        if state.session is None:
+            return ["nothing to load"]
+        name = raw.split(None, 1)[1] if low.startswith("load ") else "last"
+        try:
+            root = getattr(state.args, "save_root", None)
+            saved = load_save(
+                env=str(getattr(state.args, "kalshi_env", "prod") or "prod"),
+                game_code=state.game_code,
+                name=name,
+                root=Path(root) if root else None,
+            )
+        except Exception as extra:  # noqa: BLE001
+            return [f"load failed: {extra}"]
+        cancel_prompt_draft(state)
+        state.rollback_offer = None
+        import_session(state.session, saved)
+        state.last_play_raw = str(saved.get("last_play_raw") or "")
+        return [
+            f"loaded {saved.get('_name')} · {format_game_stats(state)} "
+            "(no orders submitted)"
+        ]
     if not raw:
         if state.draft is None:
             return []
