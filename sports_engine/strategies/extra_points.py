@@ -26,7 +26,7 @@ from ..models import BetSide, CandidateBet, CandidateStatus, GameState
 def extra_points_for(extra: str | None) -> int:
     if extra == "pat":
         return 1
-    if extra == "2pt":
+    if extra in {"2pt", "defsp2pt"}:
         return 2
     return 0
 
