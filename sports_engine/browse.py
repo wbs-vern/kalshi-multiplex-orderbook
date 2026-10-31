@@ -316,6 +316,20 @@ def arm_fg_draft(
     return draft, cands, format_candidates(cands, armed=True) + f" · {team} FG · {hint}"
 
 
+def extra_scoring_team(session: SportsSession, extra: str, pending: str | None) -> str | None:
+    """Who gets the extra points. defsp2pt is the defense, not the TD team."""
+    if not pending:
+        return None
+    if extra != "defsp2pt":
+        return pending
+    st = session.state()
+    if pending == st.away:
+        return st.home
+    if pending == st.home:
+        return st.away
+    return pending
+
+
 def arm_extra_draft(
     session: SportsSession,
     rows: Sequence[Any],
@@ -324,8 +338,9 @@ def arm_extra_draft(
     quantity: int = 1,
     previous: DraftPlay | None = None,
 ) -> tuple[DraftPlay | None, list[CandidateBet], str]:
-    team = session.pending_extra_team
-    if not team:
+    pending = session.pending_extra_team
+    team = extra_scoring_team(session, extra, pending)
+    if not pending or not team:
         return previous, [], "no TD waiting for PAT/2PT"
     add = extra_points_for(extra)
     if previous is not None:
@@ -360,6 +375,8 @@ def arm_extra_draft(
         label = "missed PAT"
     elif extra == "no2pt":
         label = "failed 2PT"
+    elif extra == "defsp2pt":
+        label = "D/ST 2PT +2"
     else:
         label = extra
     hint = "Enter confirms send" if cands else f"no new overs · Enter records {label}"
@@ -397,6 +414,8 @@ def apply_extra_draft(session: SportsSession, draft: DraftPlay) -> str:
         bit = f"{draft.team} missed PAT"
     elif extra == "no2pt":
         bit = f"{draft.team} failed 2PT"
+    elif extra == "defsp2pt":
+        bit = f"{draft.team} D/ST 2PT +{add}"
     else:
         bit = f"{draft.team} {'PAT' if extra == 'pat' else '2PT'} +{add}"
     return (
@@ -723,7 +742,7 @@ def arm_qend_draft(
         return (
             None,
             [],
-            f"extra {pending} pending · pat / 2pt / nopat / no2pt",
+            f"extra {pending} pending · pat / 2pt / nopat / no2pt / defsp2pt",
         )
     st = session.state()
     if previous is not None:

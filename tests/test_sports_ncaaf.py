@@ -255,6 +255,26 @@ class TestNcaafTd(unittest.TestCase):
         self.assertEqual(session.state().home_score, 6)
         self.assertIsNone(session.pending_extra_team)
 
+    def test_defsp2pt_gives_defense_two(self) -> None:
+        rows = fixture()
+        session = make_browse_session("26SEP26MISSFLA", rows)
+        draft, _, _ = arm_ncaaf_td_draft(session, rows, parse_play_query("f td"))
+        assert draft is not None
+        apply_td_draft(session, draft)
+        self.assertEqual(session.state().home_score, 6)
+        self.assertEqual(session.state().away_score, 0)
+        extra, cands, msg = arm_extra_draft(session, rows, "defsp2pt")
+        ids = {c.market_id for c in cands}
+        self.assertTrue(any(i.endswith("-8") and "1QTOTAL" in i for i in ids))
+        self.assertFalse(any("FLA8" in i for i in ids))
+        self.assertIn("MISS", msg)
+        self.assertIn("D/ST 2PT", msg)
+        assert extra is not None
+        apply_extra_draft(session, extra)
+        self.assertEqual(session.state().home_score, 6)
+        self.assertEqual(session.state().away_score, 2)
+        self.assertIsNone(session.pending_extra_team)
+
     def test_qend_blocked_until_nopat(self) -> None:
         rows = fixture()
         session = make_browse_session("26SEP26MISSFLA", rows)
@@ -266,6 +286,7 @@ class TestNcaafTd(unittest.TestCase):
         self.assertEqual(cands, [])
         self.assertIn("nopat", msg)
         self.assertIn("no2pt", msg)
+        self.assertIn("defsp2pt", msg)
         apply_extra_miss(session, "no2pt")
         self.assertEqual(session.state().home_score, 6)
         qend, _, _ = arm_qend_draft(session, rows)

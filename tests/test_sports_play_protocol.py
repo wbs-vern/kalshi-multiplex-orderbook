@@ -61,6 +61,8 @@ class TestPlayProtocol(unittest.TestCase):
         self.assertEqual(parse_play_query("shakir td rec pat").filter_tokens(), ["shakir", "td"])
         self.assertTrue(parse_play_query("shakir td rec").is_complete_td())
         self.assertFalse(parse_play_query("shakir td").is_complete_td())
+        self.assertEqual(parse_play_query("defsp2pt").extra, "defsp2pt")
+        self.assertEqual(parse_play_query("defsp2pt").filter_tokens(), [])
 
     def test_tab_completes_last_name(self) -> None:
         names = player_last_names(fixture())

@@ -3017,6 +3017,7 @@ Modes (vim-style)
                      `re` = receiving (1+/2+ as they clear). `d` = also D/ST. Confirm Enter sends.
   `/ pat` `/ 2pt`    after a TD: +1 or +2 and arm newly crossed Q/H/game/team totals.
   `/ nopat` `/ no2pt` miss: no points, close the extra-point window.
+  `/ defsp2pt`       D/ST return: +2 for the defense, close extra.
   `/ qend`           end this quarter (no TIME mode). Winner YES, loser/tie NO,
                      covered spreads YES, uncovered/loser spreads NO, Q totals YES/NO.
   Enter again        send armed YES legs (dry-run unless --live) and then update score
@@ -4653,6 +4654,7 @@ NCAAF prompt  (no market list, no /)
   f td d        plus D/ST
   pat / 2pt     extra point after a sent TD
   nopat / no2pt miss
+  defsp2pt      D/ST return +2 for the defense
   qend          end this quarter (Q2 also 1H)
   o             orders
   rb            undo last play, then y/n to sell those legs
@@ -4672,6 +4674,7 @@ NFL prompt  (no market list, no /)
   pp watson td re
   pat / 2pt     extra point after a sent TD
   nopat / no2pt missed PAT or failed 2PT (0 pts, clears extra)
+  defsp2pt      D/ST return +2 for the defense (clears extra)
   qend          end this quarter (Q2 also 1H; blocked while extra pending)
   o             orders
   rb            undo last play, then y/n to sell those legs

@@ -22,7 +22,8 @@ PAT_TOKENS = frozenset({"pat", "xp", "xpt", "extra"})
 TWO_PT_TOKENS = frozenset({"2pt", "twopt", "two"})
 NO_PAT_TOKENS = frozenset({"nopat", "noxp", "misspat"})
 NO_2PT_TOKENS = frozenset({"no2pt", "miss2pt"})
-EXTRA_TOKENS = PAT_TOKENS | TWO_PT_TOKENS | NO_PAT_TOKENS | NO_2PT_TOKENS
+DEFSP_2PT_TOKENS = frozenset({"defsp2pt"})
+EXTRA_TOKENS = PAT_TOKENS | TWO_PT_TOKENS | NO_PAT_TOKENS | NO_2PT_TOKENS | DEFSP_2PT_TOKENS
 RESERVED = (
     KIND_TD | KIND_FG | KIND_SAF | KIND_QEND | KIND_GOAL | KIND_PEND | KIND_OT
     | KIND_PP | INTENT_REC | INTENT_RUSH | INTENT_DEF | EXTRA_TOKENS
@@ -35,7 +36,7 @@ class PlayQuery:
     kind: str | None  # td | fg | saf | qend | goal | pend | ot | None
     intent: str | None  # "receiving" | "rush" | "defense" | None
     pat: bool = False
-    extra: str | None = None  # pat | 2pt | nopat | no2pt
+    extra: str | None = None  # pat | 2pt | nopat | no2pt | defsp2pt
     clock: str | None = None  # elapsed MM:SS
     pp: bool = False
     raw: str = ""
@@ -114,6 +115,8 @@ def parse_play_query(text: str) -> PlayQuery:
             extra = "nopat"
         elif tok in NO_2PT_TOKENS:
             extra = "no2pt"
+        elif tok in DEFSP_2PT_TOKENS:
+            extra = "defsp2pt"
         elif tok in TWO_PT_TOKENS:
             extra = "2pt"
         elif tok in PAT_TOKENS:
