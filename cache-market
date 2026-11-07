@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Cache Kalshi markets for one slug (prod, kalshi-only, no --live).
+#
+#   ./cache-market kxnflgame-26nov01lvnyj
+#   ./cache-market --clear-cache kxnflgame-26nov01lvnyj
+#
+# Uses this directory's venv automatically when present.
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PY="${KALSHI_PYTHON:-$ROOT/venv/bin/python}"
+if [[ ! -x "$PY" ]]; then
+  PY="${PYTHON:-python3}"
+fi
+exec "$PY" "$ROOT/cache_market.py" "$@"
