@@ -125,7 +125,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 try:
     from kalshi_python_sync import Configuration, KalshiClient
@@ -3830,6 +3830,7 @@ class AutocompleteSuggestion:
     ticker: str
     repeated: bool = False
     compact_match: bool = False
+    gone: bool = False
     yes_prob_cents: int | None = None
     # In SELL mode this is the net YES position displayed beside the candidate.
     # Positive means YES held; negative means NO held.
@@ -3880,6 +3881,9 @@ class SharedBroadcastState:
         # never receives an automatic heard-word order or a later END=>NO order.
         self.disqualified_market_keys: set[str] = set()
         self.finished_market_keys: set[str] = set()
+        # Aliases indexed at first load (and unioned on refresh). Used so a
+        # closed sibling (talerico) cannot unique-snap Enter onto tax.
+        self.catalog_word_aliases: set[str] = set()
 
         self.spike_samples_by_key: dict[str, list[tuple[float, int]]] = {}
         self.last_spike_print_ts_by_key: dict[str, float] = {}
@@ -3998,6 +4002,7 @@ class SharedBroadcastState:
                     skipped_short += 1
 
             self.word_to_keys = word_to_keys
+            self.catalog_word_aliases |= set(word_to_keys) | set(repeated_word_to_keys)
             self.word_keys_by_length = sorted(word_to_keys.keys(), key=len, reverse=True)
             self.compact_word_to_keys = compact_word_to_keys
             self.compact_word_keys_by_length = sorted(compact_word_to_keys.keys(), key=len, reverse=True)
@@ -5595,6 +5600,32 @@ def autocomplete_prefix_text(recent_norm: str) -> str:
     return normalize_word(recent_norm)
 
 
+def colliding_prefix_groups(aliases: Iterable[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Longest shared prefixes among catalog words (tax/talerico → ta)."""
+    words = sorted({normalize_word(a) for a in aliases if normalize_word(a)})
+    pair_lcp: dict[tuple[str, str], str] = {}
+    for i, a in enumerate(words):
+        for b in words[i + 1 :]:
+            n = 0
+            for x, y in zip(a, b):
+                if x != y:
+                    break
+                n += 1
+            if n < 1:
+                continue
+            pair_lcp[(a, b)] = a[:n]
+    groups: dict[str, set[str]] = {}
+    for (a, b), prefix in pair_lcp.items():
+        groups.setdefault(prefix, set()).update((a, b))
+    collapsed: dict[tuple[str, ...], str] = {}
+    for prefix, members in groups.items():
+        key = tuple(sorted(members))
+        prev = collapsed.get(key)
+        if prev is None or len(prefix) > len(prev):
+            collapsed[key] = prefix
+    return sorted((prefix, members) for members, prefix in collapsed.items())
+
+
 def autocomplete_suggestions_for_prefix(
     state: SharedBroadcastState,
     args,
@@ -5670,7 +5701,6 @@ def autocomplete_suggestions_for_prefix(
                         continue
                 elif (
                     key in state.disqualified_market_keys
-                    or key in state.finished_market_keys
                     or key in state.heard_market_keys
                     or key in state.queued_market_keys
                     or key in state.end_queued_market_keys
@@ -5697,6 +5727,7 @@ def autocomplete_suggestions_for_prefix(
                             ticker=ticker,
                             repeated=repeated,
                             compact_match=compact_only,
+                            gone=key in state.finished_market_keys,
                             yes_prob_cents=yes_prob,
                             net_position=net_position,
                         ),
@@ -5715,6 +5746,8 @@ def autocomplete_suggestions_for_prefix(
 def format_autocomplete_suggestion(suggestion: AutocompleteSuggestion, selected: bool) -> str:
     """Format one autocomplete option for the typing prompt."""
     label = short_display(suggestion.market_word, 36)
+    if suggestion.gone:
+        label += " GONE"
     prob = "" if suggestion.yes_prob_cents is None else f" {format_cents_value(suggestion.yes_prob_cents)}"
     repeat = " xN" if suggestion.repeated else ""
     position = ""
@@ -5862,8 +5895,20 @@ def select_autocomplete_suggestion(
             "typed_tail": typed_tail,
         },
     )
+    action = "buy"
     if getattr(args, "trade_controls", False):
         action, _side = state.trade_control_snapshot()
+    if action == "buy" and (
+        suggestion.gone or suggestion.market_key in state.finished_market_keys
+    ):
+        safe_print(
+            "\n"
+            + color_text("GONE", "yellow", "bold")
+            + f": {suggestion.market_word} closed — not sending a sibling. "
+            "Type the live word in full or pick a live suggest."
+        )
+        return
+    if getattr(args, "trade_controls", False):
         if action == "disqualify":
             # DISQUALIFY is Enter-confirmed just like SELL. It changes only
             # eligibility state; it never creates an order.
@@ -6831,7 +6876,7 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
         "Autocomplete: "
         + (
             f"enabled after {args.autocomplete_min_chars} char(s); "
-            "↑/↓ choose, Enter select"
+            "↑/↓ choose, Enter select; closed words stay typeable; Enter on GONE does not send a sibling"
             if args.autocomplete
             else "disabled"
         )
@@ -6868,6 +6913,15 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
         safe_print("  " + ", ".join(trigger_aliases))
     else:
         safe_print("  (none)")
+    with state.lock:
+        collision_aliases = set(state.catalog_word_aliases) or set(state.word_to_keys)
+    collisions = colliding_prefix_groups(collision_aliases)
+    if collisions:
+        bits = [f"{prefix}→{",".join(words)}" for prefix, words in collisions[:12]]
+        extra = f" (+{len(collisions) - 12} more)" if len(collisions) > 12 else ""
+        safe_print("Prefix collisions: " + "; ".join(bits) + extra)
+    else:
+        safe_print("Prefix collisions: none")
 
     startup_lines = remaining_actionable_market_prob_lines(
         state,
