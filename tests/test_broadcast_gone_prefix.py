@@ -53,8 +53,56 @@ class TestGonePrefix(unittest.TestCase):
         )
 
     def test_colliding_prefix_tax_talerico(self) -> None:
-        groups = colliding_prefix_groups(["tax", "talerico"])
+        groups = colliding_prefix_groups(
+            {"tax": ["KX-TAX"], "talerico": ["KX-TALERICO"]}
+        )
         self.assertEqual(groups, [("ta", ("talerico", "tax"))])
+
+    def test_same_market_aliases_are_not_collisions(self) -> None:
+        groups = colliding_prefix_groups(
+            {
+                "ai": ["KX-AI"],
+                "artificial intelligence": ["KX-AI"],
+                "europe": ["KX-EU"],
+                "european": ["KX-EU"],
+                "flood": ["KX-FL"],
+                "flooding": ["KX-FL"],
+                "impeach": ["KX-IMP"],
+                "impeachment": ["KX-IMP"],
+                "poland": ["KX-PL"],
+                "polish": ["KX-PL"],
+            }
+        )
+        self.assertEqual(groups, [])
+
+    def test_collisions_are_distinct_markets_only(self) -> None:
+        groups = dict(
+            colliding_prefix_groups(
+                {
+                    "data center": ["KX-DC"],
+                    "dow": ["KX-DOW"],
+                    "ice": ["KX-ICE"],
+                    "impeach": ["KX-IMP"],
+                    "impeachment": ["KX-IMP"],
+                    "iran": ["KX-IR"],
+                    "iranian": ["KX-IR"],
+                    "measles": ["KX-MEAS"],
+                    "midterm": ["KX-MID"],
+                    "poland": ["KX-PL"],
+                    "polish": ["KX-PL"],
+                    "pope leo": ["KX-POPE"],
+                }
+            )
+        )
+        self.assertEqual(groups["d"], ("data center", "dow"))
+        self.assertEqual(groups["i"], ("ice", "impeach", "iran"))
+        self.assertEqual(groups["m"], ("measles", "midterm"))
+        self.assertEqual(groups["po"], ("poland", "pope leo"))
+        self.assertNotIn("pol", groups)
+        self.assertNotIn("impeach", groups)
+        self.assertNotIn("iran", groups)
+        self.assertNotIn("a", groups)
+        self.assertNotIn("europe", groups)
 
     def test_tal_keeps_closed_talerico_not_only_tax(self) -> None:
         state = self._state()

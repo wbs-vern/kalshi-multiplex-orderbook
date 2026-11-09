@@ -125,7 +125,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Sequence
 
 try:
     from kalshi_python_sync import Configuration, KalshiClient
@@ -5600,12 +5600,29 @@ def autocomplete_prefix_text(recent_norm: str) -> str:
     return normalize_word(recent_norm)
 
 
-def colliding_prefix_groups(aliases: Iterable[str]) -> list[tuple[str, tuple[str, ...]]]:
-    """Longest shared prefixes among catalog words (tax/talerico → ta)."""
-    words = sorted({normalize_word(a) for a in aliases if normalize_word(a)})
-    pair_lcp: dict[tuple[str, str], str] = {}
-    for i, a in enumerate(words):
-        for b in words[i + 1 :]:
+def colliding_prefix_groups(
+    alias_to_keys: dict[str, Sequence[str]],
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Shared prefixes across *different* markets (tax/talerico → ta).
+
+    Same-ticker aliases are not collisions: europe/european, flood/flooding,
+    poland/polish, impeach/impeachment. Only d/i/m/po-style distinct books.
+    """
+    items: list[tuple[str, str]] = []
+    for alias, keys in alias_to_keys.items():
+        an = normalize_word(alias)
+        if not an:
+            continue
+        for key in keys or ():
+            k = str(key or "")
+            if k:
+                items.append((an, k))
+
+    groups: dict[str, set[str]] = {}
+    for i, (a, ka) in enumerate(items):
+        for b, kb in items[i + 1 :]:
+            if ka == kb:
+                continue
             n = 0
             for x, y in zip(a, b):
                 if x != y:
@@ -5613,17 +5630,26 @@ def colliding_prefix_groups(aliases: Iterable[str]) -> list[tuple[str, tuple[str
                 n += 1
             if n < 1:
                 continue
-            pair_lcp[(a, b)] = a[:n]
-    groups: dict[str, set[str]] = {}
-    for (a, b), prefix in pair_lcp.items():
-        groups.setdefault(prefix, set()).update((a, b))
-    collapsed: dict[tuple[str, ...], str] = {}
-    for prefix, members in groups.items():
-        key = tuple(sorted(members))
-        prev = collapsed.get(key)
+            groups.setdefault(a[:n], set()).update((ka, kb))
+
+    by_keys: dict[frozenset[str], str] = {}
+    for prefix, keys in groups.items():
+        frozen = frozenset(keys)
+        prev = by_keys.get(frozen)
         if prev is None or len(prefix) > len(prev):
-            collapsed[key] = prefix
-    return sorted((prefix, members) for members, prefix in collapsed.items())
+            by_keys[frozen] = prefix
+
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for keys, prefix in by_keys.items():
+        labels: list[str] = []
+        for key in keys:
+            aliases = [alias for alias, item_key in items if item_key == key]
+            matching = [alias for alias in aliases if alias.startswith(prefix)]
+            pool = matching or aliases
+            labels.append(min(pool, key=lambda s: (len(s), s)))
+        out.append((prefix, tuple(sorted(labels))))
+    out.sort(key=lambda item: (item[0], item[1]))
+    return out
 
 
 def autocomplete_suggestions_for_prefix(
@@ -6914,8 +6940,15 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
     else:
         safe_print("  (none)")
     with state.lock:
-        collision_aliases = set(state.catalog_word_aliases) or set(state.word_to_keys)
-    collisions = colliding_prefix_groups(collision_aliases)
+        alias_to_keys: dict[str, list[str]] = {
+            alias: list(keys) for alias, keys in state.word_to_keys.items()
+        }
+        for alias, keys in state.repeated_word_to_keys.items():
+            bucket = alias_to_keys.setdefault(alias, [])
+            for key in keys:
+                if key not in bucket:
+                    bucket.append(key)
+    collisions = colliding_prefix_groups(alias_to_keys)
     if collisions:
         bits = [f"{prefix}→{",".join(words)}" for prefix, words in collisions[:12]]
         extra = f" (+{len(collisions) - 12} more)" if len(collisions) > 12 else ""
