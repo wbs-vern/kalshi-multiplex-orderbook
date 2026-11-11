@@ -46,6 +46,9 @@ Examples:
   # Print one word per line (prod public GET, no keys)
   ./kalshi_broadcast_word_trader.py kxworldnewsmention-26oct14 --dump-words
 
+  # Save a per-event note (omit --note to type it in $EDITOR / vim)
+  ./kalshi_broadcast_word_trader.py kxworldnewsmention-26nov11 --prod --add-note bessent --note 'treasury secretary...'
+
   # Save a listening transcript for later analysis. Disabled by default.
   ./kalshi_broadcast_word_trader.py --prod KXVANCEMENTION-26MAY15 --transcript --transcript-file listen.txt
 
@@ -113,7 +116,9 @@ import queue
 import random
 import re
 import select
+import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -4489,9 +4494,149 @@ def format_trade_control_board_line(
     return f"  {market_word(market)} | {book}{extra}"
 
 
+MENTION_STATE_DIR = Path.home() / ".local/state/kalshi_broadcast_word_trader"
+
+
+def mention_event_slug(args) -> str:
+    """kxworldnewsmention-26nov11 from SERIES-EVENT args."""
+    event = event_ticker_from_args(getattr(args, "ticker", None), args)
+    if event:
+        return str(event).strip().lower()
+    return str(getattr(args, "ticker", "") or "").strip().lower()
+
+
+def mention_notes_path(args, *, state_dir: Path | None = None) -> Path:
+    slug = mention_event_slug(args)
+    if not slug:
+        raise ValueError("need SERIES-EVENT to store notes")
+    root = Path(state_dir) if state_dir is not None else MENTION_STATE_DIR
+    return root / f"{slug}.json"
+
+
+def load_mention_notes(args, *, path: Path | None = None, state_dir: Path | None = None) -> dict[str, str]:
+    """Always load per-event notes. Missing/invalid file is empty."""
+    notes_path = Path(path) if path is not None else mention_notes_path(args, state_dir=state_dir)
+    try:
+        raw = json.loads(notes_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        word = normalize_word(str(key))
+        text = "" if value is None else str(value).strip()
+        if word and text:
+            out[word] = text
+    return out
+
+
+def save_mention_notes(
+    args,
+    notes: dict[str, str],
+    *,
+    path: Path | None = None,
+    state_dir: Path | None = None,
+) -> Path:
+    notes_path = Path(path) if path is not None else mention_notes_path(args, state_dir=state_dir)
+    notes_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {normalize_word(k): str(v).strip() for k, v in notes.items() if normalize_word(k) and str(v).strip()}
+    notes_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return notes_path
+
+
+def note_keys_for_market(market: dict) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        for item in (normalize_word(raw), normalize_compact_word(raw)):
+            if item and item not in seen:
+                seen.add(item)
+                keys.append(item)
+
+    add(market_word(market))
+    for alias in market_trigger_aliases(market):
+        add(alias)
+    for alias, _count in repeated_times_trigger_aliases(market) or []:
+        add(alias)
+    return keys
+
+
+def note_for_market(market: dict, notes: dict[str, str]) -> str:
+    found: list[str] = []
+    seen: set[str] = set()
+    for key in note_keys_for_market(market):
+        text = notes.get(key)
+        if text and text not in seen:
+            seen.add(text)
+            found.append(text)
+    return "\n".join(found)
+
+
+def format_trade_control_board_lines(
+    market: dict,
+    book: str,
+    *,
+    disqualified: bool = False,
+    note: str = "",
+) -> list[str]:
+    lines = [format_trade_control_board_line(market, book, disqualified=disqualified)]
+    text = str(note or "").strip()
+    if text:
+        for part in text.splitlines():
+            lines.append(f"    {part.rstrip()}")
+    return lines
+
+
+def edit_note_in_editor(initial: str = "", *, editor: str | None = None) -> str:
+    """Open $EDITOR (vim) for a note. Empty save clears it."""
+    cmd = editor or os.environ.get("EDITOR") or os.environ.get("VISUAL") or "vim"
+    handle = tempfile.NamedTemporaryFile("w+", suffix=".txt", delete=False, encoding="utf-8")
+    path = Path(handle.name)
+    try:
+        body = str(initial or "")
+        if body and not body.endswith("\n"):
+            body += "\n"
+        handle.write(body)
+        handle.close()
+        subprocess.run([cmd, str(path)])
+        return path.read_text(encoding="utf-8").strip()
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def run_add_note(args, *, state_dir: Path | None = None) -> int:
+    word = normalize_word(str(getattr(args, "add_note", "") or ""))
+    if not word:
+        raise SystemExit("error: --add-note needs a word")
+    try:
+        notes_path = mention_notes_path(args, state_dir=state_dir)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    notes = load_mention_notes(args, path=notes_path, state_dir=state_dir)
+    if getattr(args, "note", None) is None:
+        text = edit_note_in_editor(notes.get(word, ""))
+    else:
+        text = str(args.note).strip()
+    if text:
+        notes[word] = text
+        save_mention_notes(args, notes, path=notes_path, state_dir=state_dir)
+        print(f"NOTE {word}: {text}")
+    else:
+        notes.pop(word, None)
+        save_mention_notes(args, notes, path=notes_path, state_dir=state_dir)
+        print(f"NOTE {word}: (cleared)")
+    print(f"wrote {notes_path}")
+    return 0
+
+
 def print_trade_control_board(state: SharedBroadcastState, args, *, heading: str = "TRADE CONTROL BOOK") -> None:
     """Print selected mode, cached positions, and current WS best books."""
     safe_print("\n" + color_text(heading, "yellow", "bold") + ": " + trade_control_status_line(state, args))
+    notes = load_mention_notes(args)
     with state.lock:
         markets = list(state.markets)
         positions_note = state.positions_refresh_text
@@ -4504,7 +4649,11 @@ def print_trade_control_board(state: SharedBroadcastState, args, *, heading: str
             book = f"book unavailable: {exc}"
         with state.lock:
             disqualified = market_key(market) in state.disqualified_market_keys
-        safe_print(format_trade_control_board_line(market, book, disqualified=disqualified))
+        note = note_for_market(market, notes)
+        for line in format_trade_control_board_lines(
+            market, book, disqualified=disqualified, note=note
+        ):
+            safe_print(line)
     suffix = f" | positions={positions_note}"
     if positions_error:
         suffix += f" | last position refresh error={positions_error}"
@@ -7062,6 +7211,8 @@ def run_demo_rate_limit_test(
 
 def run(args) -> int:
     """Create clients, start threads, and coordinate shutdown."""
+    if getattr(args, "add_note", None):
+        return run_add_note(args)
     setup_runtime_api_helpers(args)
 
     auth_needed = (
@@ -8109,11 +8260,29 @@ def parse_args():
             "kxworldnewsmention-26oct14 --dump-words."
         ),
     )
+    p.add_argument(
+        "--add-note",
+        metavar="WORD",
+        default=None,
+        help=(
+            "Save a note for WORD on this SERIES-EVENT and exit. File: "
+            "~/.local/state/kalshi_broadcast_word_trader/<event>.json. "
+            "Ctrl-R always reloads it."
+        ),
+    )
+    p.add_argument(
+        "--note",
+        default=None,
+        help="Note text for --add-note. Omit to type it in $EDITOR (vim). Empty clears.",
+    )
 
     args = p.parse_args()
 
+    if args.note is not None and not args.add_note:
+        p.error("--note requires --add-note WORD")
+
     if args.kalshi_env is None:
-        if args.dump_words:
+        if args.dump_words or args.add_note:
             args.kalshi_env = "prod"
         else:
             p.error("one of the arguments --demo --prod is required")

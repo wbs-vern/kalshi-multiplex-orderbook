@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import unittest
 
-from kalshi_broadcast_word_trader import format_trade_control_board_line
+from kalshi_broadcast_word_trader import (
+    format_trade_control_board_line,
+    format_trade_control_board_lines,
+)
 
 
 class TestBroadcastBoardLine(unittest.TestCase):
@@ -28,6 +31,25 @@ class TestBroadcastBoardLine(unittest.TestCase):
         line = format_trade_control_board_line(market, "YES bid=84¢", disqualified=True)
         self.assertEqual(line, "  China / Chinese | YES bid=84¢ | DISQUALIFIED")
         self.assertNotIn("KX-CHIN", line)
+
+    def test_note_is_indented_under_word(self) -> None:
+        market = {
+            "ticker": "KXWORLDNEWSMENTION-26NOV11-BESS",
+            "yes_sub_title": "Bessent",
+            "custom_strike": {"Word": "Bessent"},
+        }
+        lines = format_trade_control_board_lines(
+            market,
+            "YES bid=58¢",
+            note="treasury secretary moved to secure location due to iran",
+        )
+        self.assertEqual(
+            lines,
+            [
+                "  Bessent | YES bid=58¢",
+                "    treasury secretary moved to secure location due to iran",
+            ],
+        )
 
 
 if __name__ == "__main__":
