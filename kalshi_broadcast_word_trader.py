@@ -4478,6 +4478,17 @@ def print_mode_entry_coach(state: SharedBroadcastState, args, *, action: str) ->
     print_trade_control_status(state, args, prefix="MODE CHANGED")
 
 
+def format_trade_control_board_line(
+    market: dict,
+    book: str,
+    *,
+    disqualified: bool = False,
+) -> str:
+    """One Ctrl-R board row: word + book. No ticker, position=, or ws_age."""
+    extra = " | DISQUALIFIED" if disqualified else ""
+    return f"  {market_word(market)} | {book}{extra}"
+
+
 def print_trade_control_board(state: SharedBroadcastState, args, *, heading: str = "TRADE CONTROL BOOK") -> None:
     """Print selected mode, cached positions, and current WS best books."""
     safe_print("\n" + color_text(heading, "yellow", "bold") + ": " + trade_control_status_line(state, args))
@@ -4486,22 +4497,14 @@ def print_trade_control_board(state: SharedBroadcastState, args, *, heading: str
         positions_note = state.positions_refresh_text
         positions_error = state.positions_last_error
     for market in sorted(markets, key=lambda m: market_word(m).lower()):
-        ticker = str(market.get("ticker") or "")
         try:
             quote = latest_quote_for_market(args, market)
             book = quote_dual_book_summary(quote, args=args)
-            age = quote.get("ws_age_ms")
-            age_text = f" ws_age={age}ms" if age is not None else ""
         except Exception as exc:
             book = f"book unavailable: {exc}"
-            age_text = ""
-        pos = state.position_for_ticker(ticker)
         with state.lock:
             disqualified = market_key(market) in state.disqualified_market_keys
-        disqualified_text = " | DISQUALIFIED" if disqualified else ""
-        safe_print(
-            f"  {market_word(market)} [{ticker}] | {book} | position={format_net_position(pos)}{age_text}{disqualified_text}"
-        )
+        safe_print(format_trade_control_board_line(market, book, disqualified=disqualified))
     suffix = f" | positions={positions_note}"
     if positions_error:
         suffix += f" | last position refresh error={positions_error}"
