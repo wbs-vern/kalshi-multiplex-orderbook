@@ -139,6 +139,33 @@ class TestGonePrefix(unittest.TestCase):
             )
             queued.assert_not_called()
 
+    def test_p_prioritizes_live_poland_over_gone_pope(self) -> None:
+        state = SharedBroadcastState(
+            [
+                _word("KX-PL", "poland"),
+                _word("KX-POPE", "pope leo"),
+                _word("KX-ICE", "ice"),
+                _word("KX-IR", "iran"),
+            ],
+            args=_args(),
+        )
+        args = _args()
+        state.finished_market_keys.update({"KX-POPE", "KX-ICE"})
+        p_hits = autocomplete_suggestions_for_prefix(state, args, "p")
+        self.assertEqual([h.market_word.lower() for h in p_hits], ["poland", "pope leo"])
+        self.assertFalse(p_hits[0].gone)
+        self.assertTrue(p_hits[1].gone)
+        po_hits = autocomplete_suggestions_for_prefix(state, args, "po")
+        self.assertEqual(po_hits[0].market_word.lower(), "poland")
+        self.assertTrue(any(h.market_word.lower() == "pope leo" and h.gone for h in po_hits))
+        pop_hits = autocomplete_suggestions_for_prefix(state, args, "pop")
+        self.assertEqual([h.market_word.lower() for h in pop_hits], ["pope leo"])
+        self.assertTrue(pop_hits[0].gone)
+        i_hits = autocomplete_suggestions_for_prefix(state, args, "i")
+        self.assertEqual(i_hits[0].market_word.lower(), "iran")
+        self.assertFalse(i_hits[0].gone)
+        self.assertTrue(any(h.market_word.lower() == "ice" and h.gone for h in i_hits))
+
     def test_tax_still_sends_when_typed_in_full(self) -> None:
         state = self._state()
         args = _args()

@@ -5739,10 +5739,12 @@ def autocomplete_suggestions_for_prefix(
                 except Exception:
                     yes_prob = None
 
-                # Prefer aliases whose visible phrase starts with the typed
-                # prefix, then shorter aliases, then alphabetic order.
+                # Prefer phrase-prefix matches, then live over GONE, then
+                # shorter aliases, then alphabetic. pope leo GONE must not beat
+                # poland on a shared "p".
+                gone = key in state.finished_market_keys
                 phrase_priority = 0 if alias_norm.startswith(prefix) else 1
-                score = (phrase_priority, len(alias_norm), alias_norm)
+                score = (phrase_priority, 1 if gone else 0, len(alias_norm), alias_norm)
                 scored.append(
                     (
                         score,
@@ -5753,7 +5755,7 @@ def autocomplete_suggestions_for_prefix(
                             ticker=ticker,
                             repeated=repeated,
                             compact_match=compact_only,
-                            gone=key in state.finished_market_keys,
+                            gone=gone,
                             yes_prob_cents=yes_prob,
                             net_position=net_position,
                         ),
