@@ -46,6 +46,9 @@ Examples:
   # Print one word per line (prod public GET, no keys)
   ./kalshi_broadcast_word_trader.py kxworldnewsmention-26oct14 --dump-words
 
+  # Save a per-event note (omit --note to type it in $EDITOR / vim)
+  ./kalshi_broadcast_word_trader.py kxworldnewsmention-26nov11 --prod --add-note bessent --note 'treasury secretary...'
+
   # Save a listening transcript for later analysis. Disabled by default.
   ./kalshi_broadcast_word_trader.py --prod KXVANCEMENTION-26MAY15 --transcript --transcript-file listen.txt
 
@@ -113,7 +116,9 @@ import queue
 import random
 import re
 import select
+import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -2309,6 +2314,57 @@ def dump_word_lines(markets: list[dict]) -> list[str]:
     ]
 
 
+def catalog_q_words(markets: list[dict]) -> list[str]:
+    """Display names of markets whose word or alias starts with q."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    for market in markets:
+        key = market_key(market)
+        names = [market_word(market), *market_trigger_aliases(market)]
+        if not any(
+            normalize_word(name).startswith("q") or normalize_compact_word(name).startswith("q")
+            for name in names
+            if name
+        ):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append(str(market_word(market)))
+    return hits
+
+
+def print_q_word_detected(words: list[str], *, enabled: bool) -> None:
+    """Loud startup banner so q+Enter-to-quit cannot be a surprise."""
+    safe_print("")
+    safe_print(color_text("*" * 72, "red", "bold"))
+    safe_print(color_text("Q WORD DETECTED", "red", "bold") + ": " + ", ".join(words))
+    safe_print("  q then Enter arms QUIT (Enter again confirms, Esc cancels). Type more than q to buy a Q-word.")
+    if enabled:
+        safe_print("  --enable-q-word is set; trader will run.")
+    else:
+        safe_print("  Refusing to start. Re-run with --enable-q-word if you meant to trade these.")
+    safe_print(color_text("*" * 72, "red", "bold"))
+
+
+def enforce_q_word_safety(markets: list[dict], args) -> None:
+    """Block start on Q-words unless --enable-q-word. dump-words / --add-note skip this."""
+    words = catalog_q_words(markets)
+    if not words:
+        return
+    enabled = bool(getattr(args, "enable_q_word", False))
+    print_q_word_detected(words, enabled=enabled)
+    if not enabled:
+        raise SystemExit("q word detected; pass --enable-q-word to run")
+
+
+def is_quit_enter(*, raw_token: str, recent_norm: str) -> bool:
+    """True when the current typed token is exactly q (q then Enter = quit)."""
+    if normalize_word(raw_token) == "q":
+        return True
+    return normalize_word(recent_norm) == "q"
+
+
 # -----------------------------------------------------------------------------
 # Order payload and submit helpers
 # -----------------------------------------------------------------------------
@@ -4410,6 +4466,7 @@ def print_key_help(state: SharedBroadcastState, args) -> None:
         "  Typed END                 plain text (not a command)",
         "",
         "Exit / cancel:",
+        "  q then Enter, then Enter  quit    (same confirm as Ctrl-C)",
         "  Ctrl-C then Enter         exit    Esc  cancel pending confirm",
         "  Esc / other key           cancel armed END or exit confirm",
         "",
@@ -4478,30 +4535,183 @@ def print_mode_entry_coach(state: SharedBroadcastState, args, *, action: str) ->
     print_trade_control_status(state, args, prefix="MODE CHANGED")
 
 
+def format_trade_control_board_line(
+    market: dict,
+    book: str,
+    *,
+    disqualified: bool = False,
+) -> str:
+    """One Ctrl-R board row: word + book. No ticker, position=, or ws_age."""
+    extra = " | DISQUALIFIED" if disqualified else ""
+    return f"  {market_word(market)} | {book}{extra}"
+
+
+MENTION_STATE_DIR = Path.home() / ".local/state/kalshi_broadcast_word_trader"
+
+
+def mention_event_slug(args) -> str:
+    """kxworldnewsmention-26nov11 from SERIES-EVENT args."""
+    event = event_ticker_from_args(getattr(args, "ticker", None), args)
+    if event:
+        return str(event).strip().lower()
+    return str(getattr(args, "ticker", "") or "").strip().lower()
+
+
+def mention_notes_path(args, *, state_dir: Path | None = None) -> Path:
+    slug = mention_event_slug(args)
+    if not slug:
+        raise ValueError("need SERIES-EVENT to store notes")
+    root = Path(state_dir) if state_dir is not None else MENTION_STATE_DIR
+    return root / f"{slug}.json"
+
+
+def load_mention_notes(args, *, path: Path | None = None, state_dir: Path | None = None) -> dict[str, str]:
+    """Always load per-event notes. Missing/invalid file is empty."""
+    notes_path = Path(path) if path is not None else mention_notes_path(args, state_dir=state_dir)
+    try:
+        raw = json.loads(notes_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        word = normalize_word(str(key))
+        text = "" if value is None else str(value).strip()
+        if word and text:
+            out[word] = text
+    return out
+
+
+def save_mention_notes(
+    args,
+    notes: dict[str, str],
+    *,
+    path: Path | None = None,
+    state_dir: Path | None = None,
+) -> Path:
+    notes_path = Path(path) if path is not None else mention_notes_path(args, state_dir=state_dir)
+    notes_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {normalize_word(k): str(v).strip() for k, v in notes.items() if normalize_word(k) and str(v).strip()}
+    notes_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return notes_path
+
+
+def note_keys_for_market(market: dict) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        for item in (normalize_word(raw), normalize_compact_word(raw)):
+            if item and item not in seen:
+                seen.add(item)
+                keys.append(item)
+
+    add(market_word(market))
+    for alias in market_trigger_aliases(market):
+        add(alias)
+    for alias, _count in repeated_times_trigger_aliases(market) or []:
+        add(alias)
+    return keys
+
+
+def note_for_market(market: dict, notes: dict[str, str]) -> str:
+    found: list[str] = []
+    seen: set[str] = set()
+    for key in note_keys_for_market(market):
+        text = notes.get(key)
+        if text and text not in seen:
+            seen.add(text)
+            found.append(text)
+    return "\n".join(found)
+
+
+def indented_note_lines(note: str) -> list[str]:
+    """Indent a saved note under a market row."""
+    text = str(note or "").strip()
+    if not text:
+        return []
+    # Three spaces past the two-space market row (`  • Word`) so the note sits under the bullet.
+    return [f"     {part.rstrip()}" for part in text.splitlines()]
+
+
+def format_trade_control_board_lines(
+    market: dict,
+    book: str,
+    *,
+    disqualified: bool = False,
+    note: str = "",
+) -> list[str]:
+    lines = [format_trade_control_board_line(market, book, disqualified=disqualified)]
+    lines.extend(indented_note_lines(note))
+    return lines
+
+
+def edit_note_in_editor(initial: str = "", *, editor: str | None = None) -> str:
+    """Open $EDITOR (vim) for a note. Empty save clears it."""
+    cmd = editor or os.environ.get("EDITOR") or os.environ.get("VISUAL") or "vim"
+    handle = tempfile.NamedTemporaryFile("w+", suffix=".txt", delete=False, encoding="utf-8")
+    path = Path(handle.name)
+    try:
+        body = str(initial or "")
+        if body and not body.endswith("\n"):
+            body += "\n"
+        handle.write(body)
+        handle.close()
+        subprocess.run([cmd, str(path)])
+        return path.read_text(encoding="utf-8").strip()
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def run_add_note(args, *, state_dir: Path | None = None) -> int:
+    word = normalize_word(str(getattr(args, "add_note", "") or ""))
+    if not word:
+        raise SystemExit("error: --add-note needs a word")
+    try:
+        notes_path = mention_notes_path(args, state_dir=state_dir)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    notes = load_mention_notes(args, path=notes_path, state_dir=state_dir)
+    if getattr(args, "note", None) is None:
+        text = edit_note_in_editor(notes.get(word, ""))
+    else:
+        text = str(args.note).strip()
+    if text:
+        notes[word] = text
+        save_mention_notes(args, notes, path=notes_path, state_dir=state_dir)
+        print(f"NOTE {word}: {text}")
+    else:
+        notes.pop(word, None)
+        save_mention_notes(args, notes, path=notes_path, state_dir=state_dir)
+        print(f"NOTE {word}: (cleared)")
+    print(f"wrote {notes_path}")
+    return 0
+
+
 def print_trade_control_board(state: SharedBroadcastState, args, *, heading: str = "TRADE CONTROL BOOK") -> None:
     """Print selected mode, cached positions, and current WS best books."""
     safe_print("\n" + color_text(heading, "yellow", "bold") + ": " + trade_control_status_line(state, args))
+    notes = load_mention_notes(args)
     with state.lock:
         markets = list(state.markets)
         positions_note = state.positions_refresh_text
         positions_error = state.positions_last_error
     for market in sorted(markets, key=lambda m: market_word(m).lower()):
-        ticker = str(market.get("ticker") or "")
         try:
             quote = latest_quote_for_market(args, market)
             book = quote_dual_book_summary(quote, args=args)
-            age = quote.get("ws_age_ms")
-            age_text = f" ws_age={age}ms" if age is not None else ""
         except Exception as exc:
             book = f"book unavailable: {exc}"
-            age_text = ""
-        pos = state.position_for_ticker(ticker)
         with state.lock:
             disqualified = market_key(market) in state.disqualified_market_keys
-        disqualified_text = " | DISQUALIFIED" if disqualified else ""
-        safe_print(
-            f"  {market_word(market)} [{ticker}] | {book} | position={format_net_position(pos)}{age_text}{disqualified_text}"
-        )
+        note = note_for_market(market, notes)
+        for line in format_trade_control_board_lines(
+            market, book, disqualified=disqualified, note=note
+        ):
+            safe_print(line)
     suffix = f" | positions={positions_note}"
     if positions_error:
         suffix += f" | last position refresh error={positions_error}"
@@ -4920,7 +5130,8 @@ def remaining_market_prob_lines(
     sort_mode: str = "alpha",
 ) -> list[str]:
     """Return formatted probability lines for markets not yet auto-finished or disqualified."""
-    rows: list[tuple[tuple, str]] = []
+    notes = load_mention_notes(args)
+    rows: list[tuple[tuple, list[str]]] = []
 
     for market in state.markets:
         key = market_key(market)
@@ -4935,12 +5146,15 @@ def remaining_market_prob_lines(
             yes_prob = None
 
         label = color_text(market_label(market), "bold")
-        line = f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"
-        rows.append((market_view_sort_key(market, yes_prob, sort_mode), line))
+        block = [f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"]
+        block.extend(indented_note_lines(note_for_market(market, notes)))
+        rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
 
     rows.sort(key=lambda item: item[0])
-    lines = [line for _, line in rows[:limit]]
-    remaining = len(rows) - len(lines)
+    lines: list[str] = []
+    for _, block in rows[:limit]:
+        lines.extend(block)
+    remaining = len(rows) - min(limit, len(rows))
     if remaining > 0:
         lines.append(f"  … {remaining} more remaining market(s)")
     return lines
@@ -4954,7 +5168,8 @@ def remaining_actionable_market_prob_lines(
     sort_mode: str = "alpha",
 ) -> list[str]:
     """Return un-heard, un-queued, un-finished, non-disqualified markets with current probabilities."""
-    rows: list[tuple[tuple, str]] = []
+    notes = load_mention_notes(args)
+    rows: list[tuple[tuple, list[str]]] = []
 
     for market in state.markets:
         key = market_key(market)
@@ -4975,12 +5190,15 @@ def remaining_actionable_market_prob_lines(
             yes_prob = None
 
         label = color_text(market_label(market), "bold")
-        line = f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"
-        rows.append((market_view_sort_key(market, yes_prob, sort_mode), line))
+        block = [f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"]
+        block.extend(indented_note_lines(note_for_market(market, notes)))
+        rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
 
     rows.sort(key=lambda item: item[0])
-    lines = [line for _, line in rows[:limit]]
-    remaining = len(rows) - len(lines)
+    lines: list[str] = []
+    for _, block in rows[:limit]:
+        lines.extend(block)
+    remaining = len(rows) - min(limit, len(rows))
     if remaining > 0:
         lines.append(f"  … {remaining} more remaining open market(s)")
     return lines
@@ -6377,6 +6595,15 @@ def input_worker(*, args, state: SharedBroadcastState, fd: int) -> None:
                     break
                 continue
 
+            # q then Enter is quit, never a unique-snap onto Qatar.
+            if is_quit_enter(raw_token=raw_token, recent_norm=recent_norm):
+                cancel_pending_end_confirmation(state=state, args=args, reason="q quit request")
+                if size_edit_side is not None:
+                    cancel_size_edit("q quit request")
+                clear_input_buffers()
+                arm_exit_confirmation(state=state, args=args)
+                continue
+
             # Enter accepts the highlighted autocomplete candidate. If no candidate is
             # visible, leave the typed buffer alone rather than inserting whitespace.
             suggestions = autocomplete_suggestions_for_prefix(state, args, recent_norm)
@@ -6911,11 +7138,11 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
     )
     end_hotkey_label = getattr(args, "end_hotkey_label", "disabled")
     if end_hotkey_label == "disabled":
-        end_instruction = "END hotkey is disabled. Press < to toggle market view sort. Ctrl-C then Enter exits; Esc cancels."
+        end_instruction = "END hotkey is disabled. Press < to toggle market view sort. q then Enter (or Ctrl-C then Enter) quits; Esc cancels."
     else:
         end_instruction = (
             f"Type words as you hear them. Press {end_hotkey_label}, then Enter, to submit the qualified BUY NO batch. "
-            "Typing END has no special meaning. Press < to toggle market view sort. Ctrl-C then Enter exits; Esc cancels."
+            "Typing END has no special meaning. Press < to toggle market view sort. q then Enter (or Ctrl-C then Enter) quits; Esc cancels."
         )
     safe_print(end_instruction)
     if getattr(args, "trade_controls", False):
@@ -6957,7 +7184,11 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
         safe_print("Prefix collisions: " + "; ".join(bits) + extra)
     else:
         safe_print("Prefix collisions: none")
+    safe_print("=" * 88)
 
+
+def print_open_markets_alpha(state: SharedBroadcastState, args) -> None:
+    """Print the alpha open-market list with notes. Call last so it stays on screen."""
     startup_lines = remaining_actionable_market_prob_lines(
         state,
         args,
@@ -6967,7 +7198,8 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
     if startup_lines:
         safe_print(color_text("Open markets, alpha:", "yellow", "bold"))
         safe_print("\n".join(startup_lines))
-    safe_print("=" * 88)
+    else:
+        safe_print(color_text("Open markets, alpha: none", "yellow", "bold"))
 
 
 def wait_for_ws_snapshots(manager, market_tickers: list[str], timeout: float) -> int:
@@ -7059,6 +7291,8 @@ def run_demo_rate_limit_test(
 
 def run(args) -> int:
     """Create clients, start threads, and coordinate shutdown."""
+    if getattr(args, "add_note", None):
+        return run_add_note(args)
     setup_runtime_api_helpers(args)
 
     auth_needed = (
@@ -7095,6 +7329,7 @@ def run(args) -> int:
         for line in dump_word_lines(markets):
             print(line)
         return 0
+    enforce_q_word_safety(markets, args)
     if getattr(args, "_full_name_parsed", None):
         safe_print(
             f"Parsed --full-name {args._full_name_parsed}: "
@@ -7167,6 +7402,8 @@ def run(args) -> int:
         # Seed the display before the first keystroke.  A later SELL position still
         # re-queries the one market immediately before closing it.
         refresh_trade_control_display(state, args, source="startup")
+    # Alpha + notes last so the board/refresh does not bury them.
+    print_open_markets_alpha(state, args)
 
     if not sys.stdin.isatty():
         raise SystemExit("This script needs an interactive terminal for no-Enter typing.")
@@ -8106,11 +8343,38 @@ def parse_args():
             "kxworldnewsmention-26oct14 --dump-words."
         ),
     )
+    p.add_argument(
+        "--add-note",
+        metavar="WORD",
+        default=None,
+        help=(
+            "Save a note for WORD on this SERIES-EVENT and exit. File: "
+            "~/.local/state/kalshi_broadcast_word_trader/<event>.json. "
+            "Ctrl-R always reloads it."
+        ),
+    )
+    p.add_argument(
+        "--note",
+        default=None,
+        help="Note text for --add-note. Omit to type it in $EDITOR (vim). Empty clears.",
+    )
+    p.add_argument(
+        "--enable-q-word",
+        action="store_true",
+        help=(
+            "Allow start when a market word/alias begins with q. "
+            "q then Enter is still QUIT (Enter again confirms). "
+            "Without this flag a Q-word catalog refuses to start."
+        ),
+    )
 
     args = p.parse_args()
 
+    if args.note is not None and not args.add_note:
+        p.error("--note requires --add-note WORD")
+
     if args.kalshi_env is None:
-        if args.dump_words:
+        if args.dump_words or args.add_note:
             args.kalshi_env = "prod"
         else:
             p.error("one of the arguments --demo --prod is required")
