@@ -5122,10 +5122,53 @@ def market_view_sort_key(market: dict, yes_prob: int | float | None, sort_mode: 
     return (label,)
 
 
+_ANSI_WIDTH_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def visible_width(text: str) -> int:
+    """Terminal columns, ignoring ANSI color."""
+    return len(_ANSI_WIDTH_RE.sub("", str(text)))
+
+
+def pad_visible(text: str, width: int) -> str:
+    extra = width - visible_width(text)
+    return str(text) + (" " * extra if extra > 0 else "")
+
+
 def format_open_market_prob_line(market: dict, summary: str, *, word: str | None = None) -> str:
     """Open-markets row: word | YES=...  No ticker."""
     label = word if word is not None else market_word(market)
-    return f"  • {label} | {summary}"
+    lines = format_aligned_open_market_prob_lines([(label, summary, "")])
+    return lines[0] if lines else f"  • {label} | {summary}"
+
+
+def format_aligned_open_market_prob_lines(
+    rows: Sequence[tuple[str, str, str]],
+) -> list[str]:
+    """Pad each column to the longest field so every | lines up."""
+    parsed: list[tuple[str, list[str], str]] = []
+    for word, summary, note in rows:
+        parts = [part.strip() for part in str(summary).split(" | ")] if str(summary) else [""]
+        if not parts:
+            parts = [""]
+        parsed.append((word, parts, note))
+    if not parsed:
+        return []
+    n_cols = max(1 + len(parts) for _, parts, _ in parsed)
+    widths = [0] * n_cols
+    for word, parts, _note in parsed:
+        widths[0] = max(widths[0], visible_width(word))
+        for index, part in enumerate(parts):
+            widths[index + 1] = max(widths[index + 1], visible_width(part))
+    lines: list[str] = []
+    for word, parts, note in parsed:
+        cols = [pad_visible(word, widths[0])]
+        for index, part in enumerate(parts):
+            last = index == len(parts) - 1
+            cols.append(part if last else pad_visible(part, widths[index + 1]))
+        lines.append("  • " + " | ".join(cols))
+        lines.extend(indented_note_lines(note))
+    return lines
 
 
 def remaining_market_prob_lines(
@@ -5137,7 +5180,7 @@ def remaining_market_prob_lines(
 ) -> list[str]:
     """Return formatted probability lines for markets not yet auto-finished or disqualified."""
     notes = load_mention_notes(args)
-    rows: list[tuple[tuple, list[str]]] = []
+    collected: list[tuple[tuple, dict, str]] = []
 
     for market in state.markets:
         key = market_key(market)
@@ -5151,17 +5194,18 @@ def remaining_market_prob_lines(
             quote = {}
             yes_prob = None
 
-        label = color_text(market_word(market), "bold")
         summary = quote_prob_summary(quote, yes_prob, include_spread=True, args=args)
-        block = [format_open_market_prob_line(market, summary, word=label)]
-        block.extend(indented_note_lines(note_for_market(market, notes)))
-        rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
+        collected.append((market_view_sort_key(market, yes_prob, sort_mode), market, summary))
 
-    rows.sort(key=lambda item: item[0])
-    lines: list[str] = []
-    for _, block in rows[:limit]:
-        lines.extend(block)
-    remaining = len(rows) - min(limit, len(rows))
+    collected.sort(key=lambda item: item[0])
+    shown = collected[:limit]
+    lines = format_aligned_open_market_prob_lines(
+        [
+            (color_text(market_word(market), "bold"), summary, note_for_market(market, notes))
+            for _, market, summary in shown
+        ]
+    )
+    remaining = len(collected) - len(shown)
     if remaining > 0:
         lines.append(f"  … {remaining} more remaining market(s)")
     return lines
@@ -5176,7 +5220,7 @@ def remaining_actionable_market_prob_lines(
 ) -> list[str]:
     """Return un-heard, un-queued, un-finished, non-disqualified markets with current probabilities."""
     notes = load_mention_notes(args)
-    rows: list[tuple[tuple, list[str]]] = []
+    collected: list[tuple[tuple, dict, str]] = []
 
     for market in state.markets:
         key = market_key(market)
@@ -5196,17 +5240,18 @@ def remaining_actionable_market_prob_lines(
             quote = {}
             yes_prob = None
 
-        label = color_text(market_word(market), "bold")
         summary = quote_prob_summary(quote, yes_prob, include_spread=True, args=args)
-        block = [format_open_market_prob_line(market, summary, word=label)]
-        block.extend(indented_note_lines(note_for_market(market, notes)))
-        rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
+        collected.append((market_view_sort_key(market, yes_prob, sort_mode), market, summary))
 
-    rows.sort(key=lambda item: item[0])
-    lines: list[str] = []
-    for _, block in rows[:limit]:
-        lines.extend(block)
-    remaining = len(rows) - min(limit, len(rows))
+    collected.sort(key=lambda item: item[0])
+    shown = collected[:limit]
+    lines = format_aligned_open_market_prob_lines(
+        [
+            (color_text(market_word(market), "bold"), summary, note_for_market(market, notes))
+            for _, market, summary in shown
+        ]
+    )
+    remaining = len(collected) - len(shown)
     if remaining > 0:
         lines.append(f"  … {remaining} more remaining open market(s)")
     return lines
