@@ -4576,6 +4576,14 @@ def note_for_market(market: dict, notes: dict[str, str]) -> str:
     return "\n".join(found)
 
 
+def indented_note_lines(note: str) -> list[str]:
+    """Indent a saved note under a market row."""
+    text = str(note or "").strip()
+    if not text:
+        return []
+    return [f"    {part.rstrip()}" for part in text.splitlines()]
+
+
 def format_trade_control_board_lines(
     market: dict,
     book: str,
@@ -4584,10 +4592,7 @@ def format_trade_control_board_lines(
     note: str = "",
 ) -> list[str]:
     lines = [format_trade_control_board_line(market, book, disqualified=disqualified)]
-    text = str(note or "").strip()
-    if text:
-        for part in text.splitlines():
-            lines.append(f"    {part.rstrip()}")
+    lines.extend(indented_note_lines(note))
     return lines
 
 
@@ -5072,7 +5077,8 @@ def remaining_market_prob_lines(
     sort_mode: str = "alpha",
 ) -> list[str]:
     """Return formatted probability lines for markets not yet auto-finished or disqualified."""
-    rows: list[tuple[tuple, str]] = []
+    notes = load_mention_notes(args)
+    rows: list[tuple[tuple, list[str]]] = []
 
     for market in state.markets:
         key = market_key(market)
@@ -5087,12 +5093,15 @@ def remaining_market_prob_lines(
             yes_prob = None
 
         label = color_text(market_label(market), "bold")
-        line = f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"
-        rows.append((market_view_sort_key(market, yes_prob, sort_mode), line))
+        block = [f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"]
+        block.extend(indented_note_lines(note_for_market(market, notes)))
+        rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
 
     rows.sort(key=lambda item: item[0])
-    lines = [line for _, line in rows[:limit]]
-    remaining = len(rows) - len(lines)
+    lines: list[str] = []
+    for _, block in rows[:limit]:
+        lines.extend(block)
+    remaining = len(rows) - min(limit, len(rows))
     if remaining > 0:
         lines.append(f"  … {remaining} more remaining market(s)")
     return lines
@@ -5106,7 +5115,8 @@ def remaining_actionable_market_prob_lines(
     sort_mode: str = "alpha",
 ) -> list[str]:
     """Return un-heard, un-queued, un-finished, non-disqualified markets with current probabilities."""
-    rows: list[tuple[tuple, str]] = []
+    notes = load_mention_notes(args)
+    rows: list[tuple[tuple, list[str]]] = []
 
     for market in state.markets:
         key = market_key(market)
@@ -5127,12 +5137,15 @@ def remaining_actionable_market_prob_lines(
             yes_prob = None
 
         label = color_text(market_label(market), "bold")
-        line = f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"
-        rows.append((market_view_sort_key(market, yes_prob, sort_mode), line))
+        block = [f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"]
+        block.extend(indented_note_lines(note_for_market(market, notes)))
+        rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
 
     rows.sort(key=lambda item: item[0])
-    lines = [line for _, line in rows[:limit]]
-    remaining = len(rows) - len(lines)
+    lines: list[str] = []
+    for _, block in rows[:limit]:
+        lines.extend(block)
+    remaining = len(rows) - min(limit, len(rows))
     if remaining > 0:
         lines.append(f"  … {remaining} more remaining open market(s)")
     return lines
@@ -7109,6 +7122,13 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
         safe_print("Prefix collisions: " + "; ".join(bits) + extra)
     else:
         safe_print("Prefix collisions: none")
+    notes = load_mention_notes(args)
+    if notes:
+        safe_print(color_text("Notes:", "yellow", "bold"))
+        for word in sorted(notes):
+            safe_print(f"  {word}")
+            for line in indented_note_lines(notes[word]):
+                safe_print(line)
 
     startup_lines = remaining_actionable_market_prob_lines(
         state,

@@ -11,10 +11,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from kalshi_broadcast_word_trader import (
+    SharedBroadcastState,
     load_mention_notes,
     mention_notes_path,
     note_for_market,
     parse_args,
+    remaining_actionable_market_prob_lines,
     run_add_note,
 )
 
@@ -81,6 +83,47 @@ class TestBroadcastNotes(unittest.TestCase):
         self.assertEqual(args.kalshi_env, "prod")
         self.assertEqual(args.ticker, "KXWORLDNEWSMENTION")
         self.assertEqual(args.market_event, "26NOV11")
+
+    def test_open_market_list_shows_note_without_ctrl_r(self) -> None:
+        trader_args = SimpleNamespace(
+            min_word_len=1,
+            count=1,
+            count_yes=1,
+            count_no=1,
+            autocomplete=True,
+            autocomplete_min_chars=1,
+            autocomplete_limit=20,
+            trade_controls=True,
+            ws_orderbook=False,
+            ws_required=False,
+            mention_side="yes",
+            allow_orders_after_end=False,
+            live=False,
+            brute_force=False,
+            brute_price=None,
+            transcript_file=None,
+            ticker="KXWORLDNEWSMENTION",
+            market_event="26NOV11",
+            display_wide_spread_cents=15,
+        )
+        state = SharedBroadcastState(
+            [
+                {
+                    "ticker": "KXWORLDNEWSMENTION-26NOV11-BESS",
+                    "yes_sub_title": "Bessent",
+                    "custom_strike": {"Word": "Bessent"},
+                }
+            ],
+            args=trader_args,
+        )
+        with mock.patch(
+            "kalshi_broadcast_word_trader.load_mention_notes",
+            return_value={"bessent": "treasury secretary moved to secure location due to iran"},
+        ):
+            lines = remaining_actionable_market_prob_lines(state, trader_args, limit=10)
+        joined = "\n".join(lines)
+        self.assertIn("Bessent", joined)
+        self.assertIn("    treasury secretary moved to secure location due to iran", joined)
 
 
 if __name__ == "__main__":
