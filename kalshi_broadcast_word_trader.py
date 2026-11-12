@@ -4581,7 +4581,8 @@ def indented_note_lines(note: str) -> list[str]:
     text = str(note or "").strip()
     if not text:
         return []
-    return [f"  {part.rstrip()}" for part in text.splitlines()]
+    # Three spaces past the two-space market row (`  • Word`) so the note sits under the bullet.
+    return [f"     {part.rstrip()}" for part in text.splitlines()]
 
 
 def format_trade_control_board_lines(
@@ -7122,14 +7123,11 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
         safe_print("Prefix collisions: " + "; ".join(bits) + extra)
     else:
         safe_print("Prefix collisions: none")
-    notes = load_mention_notes(args)
-    if notes:
-        safe_print(color_text("Notes:", "yellow", "bold"))
-        for word in sorted(notes):
-            safe_print(f"  {word}")
-            for line in indented_note_lines(notes[word]):
-                safe_print(line)
+    safe_print("=" * 88)
 
+
+def print_open_markets_alpha(state: SharedBroadcastState, args) -> None:
+    """Print the alpha open-market list with notes. Call last so it stays on screen."""
     startup_lines = remaining_actionable_market_prob_lines(
         state,
         args,
@@ -7139,7 +7137,8 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
     if startup_lines:
         safe_print(color_text("Open markets, alpha:", "yellow", "bold"))
         safe_print("\n".join(startup_lines))
-    safe_print("=" * 88)
+    else:
+        safe_print(color_text("Open markets, alpha: none", "yellow", "bold"))
 
 
 def wait_for_ws_snapshots(manager, market_tickers: list[str], timeout: float) -> int:
@@ -7341,6 +7340,8 @@ def run(args) -> int:
         # Seed the display before the first keystroke.  A later SELL position still
         # re-queries the one market immediately before closing it.
         refresh_trade_control_display(state, args, source="startup")
+    # Alpha + notes last so the board/refresh does not bury them.
+    print_open_markets_alpha(state, args)
 
     if not sys.stdin.isatty():
         raise SystemExit("This script needs an interactive terminal for no-Enter typing.")
