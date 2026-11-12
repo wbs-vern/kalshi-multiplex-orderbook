@@ -2314,6 +2314,57 @@ def dump_word_lines(markets: list[dict]) -> list[str]:
     ]
 
 
+def catalog_q_words(markets: list[dict]) -> list[str]:
+    """Display names of markets whose word or alias starts with q."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    for market in markets:
+        key = market_key(market)
+        names = [market_word(market), *market_trigger_aliases(market)]
+        if not any(
+            normalize_word(name).startswith("q") or normalize_compact_word(name).startswith("q")
+            for name in names
+            if name
+        ):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append(str(market_word(market)))
+    return hits
+
+
+def print_q_word_detected(words: list[str], *, enabled: bool) -> None:
+    """Loud startup banner so q+Enter-to-quit cannot be a surprise."""
+    safe_print("")
+    safe_print(color_text("*" * 72, "red", "bold"))
+    safe_print(color_text("Q WORD DETECTED", "red", "bold") + ": " + ", ".join(words))
+    safe_print("  q then Enter arms QUIT (Enter again confirms, Esc cancels). Type more than q to buy a Q-word.")
+    if enabled:
+        safe_print("  --enable-q-word is set; trader will run.")
+    else:
+        safe_print("  Refusing to start. Re-run with --enable-q-word if you meant to trade these.")
+    safe_print(color_text("*" * 72, "red", "bold"))
+
+
+def enforce_q_word_safety(markets: list[dict], args) -> None:
+    """Block start on Q-words unless --enable-q-word. dump-words / --add-note skip this."""
+    words = catalog_q_words(markets)
+    if not words:
+        return
+    enabled = bool(getattr(args, "enable_q_word", False))
+    print_q_word_detected(words, enabled=enabled)
+    if not enabled:
+        raise SystemExit("q word detected; pass --enable-q-word to run")
+
+
+def is_quit_enter(*, raw_token: str, recent_norm: str) -> bool:
+    """True when the current typed token is exactly q (q then Enter = quit)."""
+    if normalize_word(raw_token) == "q":
+        return True
+    return normalize_word(recent_norm) == "q"
+
+
 # -----------------------------------------------------------------------------
 # Order payload and submit helpers
 # -----------------------------------------------------------------------------
@@ -4415,6 +4466,7 @@ def print_key_help(state: SharedBroadcastState, args) -> None:
         "  Typed END                 plain text (not a command)",
         "",
         "Exit / cancel:",
+        "  q then Enter, then Enter  quit    (same confirm as Ctrl-C)",
         "  Ctrl-C then Enter         exit    Esc  cancel pending confirm",
         "  Esc / other key           cancel armed END or exit confirm",
         "",
@@ -6543,6 +6595,15 @@ def input_worker(*, args, state: SharedBroadcastState, fd: int) -> None:
                     break
                 continue
 
+            # q then Enter is quit, never a unique-snap onto Qatar.
+            if is_quit_enter(raw_token=raw_token, recent_norm=recent_norm):
+                cancel_pending_end_confirmation(state=state, args=args, reason="q quit request")
+                if size_edit_side is not None:
+                    cancel_size_edit("q quit request")
+                clear_input_buffers()
+                arm_exit_confirmation(state=state, args=args)
+                continue
+
             # Enter accepts the highlighted autocomplete candidate. If no candidate is
             # visible, leave the typed buffer alone rather than inserting whitespace.
             suggestions = autocomplete_suggestions_for_prefix(state, args, recent_norm)
@@ -7077,11 +7138,11 @@ def print_startup_summary(args, markets: list[dict], state: SharedBroadcastState
     )
     end_hotkey_label = getattr(args, "end_hotkey_label", "disabled")
     if end_hotkey_label == "disabled":
-        end_instruction = "END hotkey is disabled. Press < to toggle market view sort. Ctrl-C then Enter exits; Esc cancels."
+        end_instruction = "END hotkey is disabled. Press < to toggle market view sort. q then Enter (or Ctrl-C then Enter) quits; Esc cancels."
     else:
         end_instruction = (
             f"Type words as you hear them. Press {end_hotkey_label}, then Enter, to submit the qualified BUY NO batch. "
-            "Typing END has no special meaning. Press < to toggle market view sort. Ctrl-C then Enter exits; Esc cancels."
+            "Typing END has no special meaning. Press < to toggle market view sort. q then Enter (or Ctrl-C then Enter) quits; Esc cancels."
         )
     safe_print(end_instruction)
     if getattr(args, "trade_controls", False):
@@ -7268,6 +7329,7 @@ def run(args) -> int:
         for line in dump_word_lines(markets):
             print(line)
         return 0
+    enforce_q_word_safety(markets, args)
     if getattr(args, "_full_name_parsed", None):
         safe_print(
             f"Parsed --full-name {args._full_name_parsed}: "
@@ -8295,6 +8357,15 @@ def parse_args():
         "--note",
         default=None,
         help="Note text for --add-note. Omit to type it in $EDITOR (vim). Empty clears.",
+    )
+    p.add_argument(
+        "--enable-q-word",
+        action="store_true",
+        help=(
+            "Allow start when a market word/alias begins with q. "
+            "q then Enter is still QUIT (Enter again confirms). "
+            "Without this flag a Q-word catalog refuses to start."
+        ),
     )
 
     args = p.parse_args()
