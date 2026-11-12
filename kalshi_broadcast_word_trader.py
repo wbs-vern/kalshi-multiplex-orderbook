@@ -5122,6 +5122,12 @@ def market_view_sort_key(market: dict, yes_prob: int | float | None, sort_mode: 
     return (label,)
 
 
+def format_open_market_prob_line(market: dict, summary: str, *, word: str | None = None) -> str:
+    """Open-markets row: word | YES=...  No ticker."""
+    label = word if word is not None else market_word(market)
+    return f"  • {label} | {summary}"
+
+
 def remaining_market_prob_lines(
     state: SharedBroadcastState,
     args,
@@ -5145,8 +5151,9 @@ def remaining_market_prob_lines(
             quote = {}
             yes_prob = None
 
-        label = color_text(market_label(market), "bold")
-        block = [f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"]
+        label = color_text(market_word(market), "bold")
+        summary = quote_prob_summary(quote, yes_prob, include_spread=True, args=args)
+        block = [format_open_market_prob_line(market, summary, word=label)]
         block.extend(indented_note_lines(note_for_market(market, notes)))
         rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
 
@@ -5189,8 +5196,9 @@ def remaining_actionable_market_prob_lines(
             quote = {}
             yes_prob = None
 
-        label = color_text(market_label(market), "bold")
-        block = [f"  • {label} {quote_prob_summary(quote, yes_prob, include_spread=True, args=args)}"]
+        label = color_text(market_word(market), "bold")
+        summary = quote_prob_summary(quote, yes_prob, include_spread=True, args=args)
+        block = [format_open_market_prob_line(market, summary, word=label)]
         block.extend(indented_note_lines(note_for_market(market, notes)))
         rows.append((market_view_sort_key(market, yes_prob, sort_mode), block))
 

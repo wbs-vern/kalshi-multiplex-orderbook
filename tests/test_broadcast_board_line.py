@@ -6,6 +6,7 @@ from __future__ import annotations
 import unittest
 
 from kalshi_broadcast_word_trader import (
+    format_open_market_prob_line,
     format_trade_control_board_line,
     format_trade_control_board_lines,
 )
@@ -31,6 +32,20 @@ class TestBroadcastBoardLine(unittest.TestCase):
         line = format_trade_control_board_line(market, "YES bid=84¢", disqualified=True)
         self.assertEqual(line, "  China / Chinese | YES bid=84¢ | DISQUALIFIED")
         self.assertNotIn("KX-CHIN", line)
+
+    def test_open_markets_row_drops_ticker_and_pipes_yes(self) -> None:
+        market = {
+            "ticker": "KXWORLDNEWSMENTION-26NOV12-AI",
+            "yes_sub_title": "AI / Artificial Intelligence",
+        }
+        summary = "YES=76.5¢ NO≈23.5¢ | YES bid=75¢x5 ask=78¢x35 spr=3¢ | NO bid=22¢x35 ask=25¢x5 spr=3¢"
+        line = format_open_market_prob_line(market, summary)
+        self.assertEqual(
+            line,
+            "  • AI / Artificial Intelligence | YES=76.5¢ NO≈23.5¢ | YES bid=75¢x5 ask=78¢x35 spr=3¢ | NO bid=22¢x35 ask=25¢x5 spr=3¢",
+        )
+        self.assertNotIn("[", line)
+        self.assertNotIn("KXWORLDNEWSMENTION", line)
 
     def test_note_is_indented_under_word(self) -> None:
         market = {
