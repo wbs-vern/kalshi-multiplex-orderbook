@@ -47,7 +47,7 @@ class TestBroadcastBoardLine(unittest.TestCase):
             lines,
             [
                 "  Bessent | YES bid=58¢",
-                "    treasury secretary moved to secure location due to iran",
+                "  treasury secretary moved to secure location due to iran",
             ],
         )
 

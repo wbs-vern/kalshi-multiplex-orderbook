@@ -123,7 +123,7 @@ class TestBroadcastNotes(unittest.TestCase):
             lines = remaining_actionable_market_prob_lines(state, trader_args, limit=10)
         joined = "\n".join(lines)
         self.assertIn("Bessent", joined)
-        self.assertIn("    treasury secretary moved to secure location due to iran", joined)
+        self.assertIn("  treasury secretary moved to secure location due to iran", joined)
 
 
 if __name__ == "__main__":

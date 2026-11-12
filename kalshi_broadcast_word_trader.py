@@ -4581,7 +4581,7 @@ def indented_note_lines(note: str) -> list[str]:
     text = str(note or "").strip()
     if not text:
         return []
-    return [f"    {part.rstrip()}" for part in text.splitlines()]
+    return [f"  {part.rstrip()}" for part in text.splitlines()]
 
 
 def format_trade_control_board_lines(
